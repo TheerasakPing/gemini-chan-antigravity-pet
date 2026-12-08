@@ -21,8 +21,8 @@ import { desktopMask, desktopScales, displayKeys, readActiveConversation, readHo
 import { actionLabel, contextTooltip, languages, normalizeLanguage, t as translate } from '../sidecars/gemini_chan/i18n.mjs';
 import { completionCue, createSoundPlayer, soundForAction } from '../sidecars/gemini_chan/sfx.mjs';
 import { createQuotePicker, mergeLocalizedQuotes, mergeQuotes } from '../sidecars/gemini_chan/quotes.mjs';
-import { emptyQuota, parseQuota, quotaPool, quotaSignals, quotaSnapshotMaxAgeMs } from '../sidecars/gemini_chan/quota.mjs';
-import { fetchAgyQuota, resolveAgyExecutable } from '../sidecars/gemini_chan/quota-client.mjs';
+import { emptyQuota, parseQuota, quotaPool, quotaRefreshIntervalMs, quotaSignals, quotaSnapshotMaxAgeMs } from '../sidecars/gemini_chan/quota.mjs';
+import { fetchAgyQuota, readAntigravityAccountFingerprint, resolveAgyExecutable } from '../sidecars/gemini_chan/quota-client.mjs';
 import { formatCountdown, formatPercent } from '../sidecars/gemini_chan/quota-format.mjs';
 import { thaiCopy } from '../sidecars/gemini_chan/i18n-th.mjs';
 import { characterPack, createAntigravityAdapter } from '../desktop/adapters/antigravity.mjs';
@@ -144,6 +144,7 @@ function runSidecarTest(t, script, { scopedHost = false, controlledClock = false
     }
   `;
   const quotaClient = `
+    export function readAntigravityAccountFingerprint() { return globalThis.mockAccountFingerprint ?? ''; }
     export async function fetchAgyQuota() {
       return typeof globalThis.mockQuota === 'function'
         ? await globalThis.mockQuota()
@@ -1685,6 +1686,10 @@ const usagePayload = (...groups) => ({
   }
 });
 
+test('quota refresh interval is five minutes', () => {
+  assert.equal(quotaRefreshIntervalMs, 5 * 60_000);
+});
+
 test('quota parses canonical agy usage --json buckets, normalizes epoch-zero reset times, skips disabled buckets, and keeps limiting windows', () => {
   const quota = parseQuota(usagePayload(
     {
@@ -1819,8 +1824,10 @@ test('sidecar hydrates cached quota, retains fresh readings on transient CLI fai
     controlledClock: true,
     beforeImport: `
       const { join } = await import('node:path');
+      globalThis.mockAccountFingerprint = 'account-a';
       writeJson(join(process.env.GEMINI_CHAN_DATA_DIR, 'quota-snapshot.json'), {
         quota: { available: true, windows: { gemini5h: { fraction: 0.2, resetTime: null } } },
+        accountFingerprint: 'account-a',
         quotaUpdatedAt: Date.now() - 1000,
         updatedAt: Date.now() - 1000
       });
@@ -1833,6 +1840,64 @@ test('sidecar hydrates cached quota, retains fresh readings on transient CLI fai
       globalThis.mockQuota = async () => {
         globalThis.quotaCalls++;
         return { available: false, windows: {} };
+      };
+    `
+  });
+});
+
+test('sidecar invalidates quota immediately when the Antigravity account changes', t => {
+  runSidecarTest(t, `
+    const { setTimeout: delay } = await import('node:timers/promises');
+    const { quotaSnapshotPath } = await import('./scripts/runtime-paths.mjs');
+    const state = routes.get('GET /api/state');
+    await delay(20);
+    assert.equal(state().quota.available, false);
+    assert.equal(globalThis.quotaCalls, 1);
+    globalThis.releaseQuota({ available: true, windows: { gemini5h: { fraction: 0.83, resetTime: null } } });
+    await delay(20);
+    assert.equal(readJson(quotaSnapshotPath).accountFingerprint, 'account-b');
+    assert.equal(state().quota.groups[0].rows[1].percentage, '83%');
+  `, {
+    beforeImport: `
+      const { join } = await import('node:path');
+      globalThis.mockAccountFingerprint = 'account-b';
+      globalThis.quotaCalls = 0;
+      globalThis.mockQuota = () => {
+        globalThis.quotaCalls++;
+        return new Promise(resolve => { globalThis.releaseQuota = resolve; });
+      };
+      writeJson(join(process.env.GEMINI_CHAN_DATA_DIR, 'quota-snapshot.json'), {
+        quota: { available: true, windows: { gemini5h: { fraction: 0.02, resetTime: null } } },
+        accountFingerprint: 'account-a', quotaUpdatedAt: Date.now(), updatedAt: Date.now()
+      });
+    `
+  });
+});
+
+test('sidecar discards an in-flight quota response if the user switches accounts during the CLI request', t => {
+  runSidecarTest(t, `
+    const { setTimeout: delay } = await import('node:timers/promises');
+    const { quotaSnapshotPath } = await import('./scripts/runtime-paths.mjs');
+    const state = routes.get('GET /api/state');
+    await delay(20);
+    assert.equal(globalThis.quotaCalls, 1);
+    globalThis.mockAccountFingerprint = 'account-b';
+    globalThis.releaseFirstQuota({ available: true, windows: { gemini5h: { fraction: 0.04, resetTime: null } } });
+    await delay(1200);
+    assert.equal(globalThis.quotaCalls, 2);
+    assert.equal(state().quota.groups[0].rows[1].percentage, '83%');
+    assert.equal(readJson(quotaSnapshotPath).accountFingerprint, 'account-b');
+    assert.notEqual(state().state, 'reset_hype');
+  `, {
+    beforeImport: `
+      globalThis.mockAccountFingerprint = 'account-a';
+      globalThis.quotaCalls = 0;
+      globalThis.mockQuota = () => {
+        globalThis.quotaCalls++;
+        if (globalThis.quotaCalls === 1) {
+          return new Promise(resolve => { globalThis.releaseFirstQuota = resolve; });
+        }
+        return Promise.resolve({ available: true, windows: { gemini5h: { fraction: 0.83, resetTime: null } } });
       };
     `
   });
@@ -1896,6 +1961,27 @@ test('quota snapshots write changes while stopped and keep heartbeats while Elec
       };
     `
   });
+});
+
+test('Antigravity account fingerprints change with the selected login without exposing account details', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'gemini-account-'));
+  t.after(() => rmSync(directory, { recursive: true }));
+  writeFileSync(join(directory, 'app_storage.json'), JSON.stringify({
+    'agy.onboarding.lastLoginUsername': 'first@example.test'
+  }));
+  writeFileSync(join(directory, 'credential-user-scope'), 'scope-one');
+  const first = readAntigravityAccountFingerprint({ appDataDir: directory });
+  assert.match(first, /^[a-f0-9]{64}$/);
+  assert.doesNotMatch(first, /first@example/);
+  writeFileSync(join(directory, 'app_storage.json'), JSON.stringify({
+    'agy.onboarding.lastLoginUsername': 'second@example.test'
+  }));
+  assert.notEqual(readAntigravityAccountFingerprint({ appDataDir: directory }), first);
+  writeFileSync(join(directory, 'app_storage.json'), JSON.stringify({
+    'agy.onboarding.lastLoginUsername': 'second@example.test'
+  }));
+  writeFileSync(join(directory, 'credential-user-scope'), 'scope-two');
+  assert.notEqual(readAntigravityAccountFingerprint({ appDataDir: directory }), first);
 });
 
 test('fetchAgyQuota resolves POSIX and Windows agy executables, invokes usage --json, and handles errors and timeouts', async t => {

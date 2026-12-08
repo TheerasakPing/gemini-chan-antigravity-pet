@@ -20,7 +20,7 @@ import { mergeLocalizedQuotes } from './quotes.mjs';
 import { completionCue, soundForAction } from './sfx.mjs';
 import { formatCountdown, formatPercent } from './quota-format.mjs';
 import { emptyQuota, freshQuota, quotaGroups, quotaPool, quotaRefreshIntervalMs, quotaSignals } from './quota.mjs';
-import { fetchAgyQuota } from './quota-client.mjs';
+import { fetchAgyQuota, readAntigravityAccountFingerprint } from './quota-client.mjs';
 import { createUpdateChecker } from './update-checker.mjs';
 
 try {
@@ -117,14 +117,37 @@ let lastActivity = Date.now();
 let lastBusy = 0;
 let quotaUpdatedAt = 0;
 let quotaChecked = false;
+let quotaAccountFingerprint = readAntigravityAccountFingerprint();
 const resetMs = 8000;
 
 const storedQuota = readJson(quotaSnapshotPath);
-quota = freshQuota(storedQuota?.quota, storedQuota?.quotaUpdatedAt);
+// A quota snapshot without a matching host-account fingerprint is never
+// hydrated: it may belong to a different Google account.
+const storedQuotaMatchesAccount = Boolean(quotaAccountFingerprint &&
+  storedQuota?.accountFingerprint === quotaAccountFingerprint);
+quota = storedQuotaMatchesAccount
+  ? freshQuota(storedQuota?.quota, storedQuota?.quotaUpdatedAt) : emptyQuota;
 if (quota.available) {
   lastAvailableQuota = quota;
   quotaUpdatedAt = storedQuota.quotaUpdatedAt;
   quotaChecked = true;
+}
+
+function clearQuotaForAccountChange(nextFingerprint) {
+  quotaAccountFingerprint = nextFingerprint;
+  quota = lastAvailableQuota = emptyQuota;
+  quotaUpdatedAt = 0;
+  resetUntil = 0;
+  quotaChecked = true;
+  publishQuotaSnapshot();
+}
+
+function checkQuotaAccount() {
+  const current = readAntigravityAccountFingerprint();
+  if (current === quotaAccountFingerprint) return false;
+  clearQuotaForAccountChange(current);
+  void refreshQuota();
+  return true;
 }
 
 function refreshQuota() {
@@ -135,8 +158,18 @@ function refreshQuota() {
   quotaRequest = (async () => {
     do {
       quotaRefreshQueued = false;
+      const accountBefore = readAntigravityAccountFingerprint();
+      if (accountBefore !== quotaAccountFingerprint) clearQuotaForAccountChange(accountBefore);
       const next = await fetchAgyQuota();
+      const accountAfter = readAntigravityAccountFingerprint();
       const now = Date.now();
+      // If the user changed accounts while agy was querying, discard that
+      // response rather than attributing it to either account.
+      if (accountAfter !== accountBefore) {
+        clearQuotaForAccountChange(accountAfter);
+        quotaRefreshQueued = true;
+        continue;
+      }
       if (next.available) {
         if (quotaSignals(lastAvailableQuota, next).reset) resetUntil = now + resetMs;
         quota = lastAvailableQuota = next;
@@ -162,7 +195,8 @@ function refreshConversations(stored = readJson(hookStatePath)) {
 function publishQuotaSnapshot() {
   if (!quotaChecked) return;
   try {
-    const snapshot = { quota, quotaUpdatedAt, activeCount, lastBusy, resetUntil };
+    const snapshot = { quota, quotaUpdatedAt, activeCount, lastBusy, resetUntil,
+      ...(quotaAccountFingerprint ? { accountFingerprint: quotaAccountFingerprint } : {}) };
     if (!desktopPet.status().running) {
       const { updatedAt, ...previous } = readJson(quotaSnapshotPath) ?? {};
       if (JSON.stringify(previous) === JSON.stringify(snapshot)) return;
@@ -574,7 +608,8 @@ watchFile(hookStatePath, { interval: 500, persistent: false }, () => {
 });
 refreshConversations();
 void refreshQuota();
+setInterval(checkQuotaAccount, 5 * 60_000).unref();
 setInterval(refreshQuota, quotaRefreshIntervalMs).unref();
 setInterval(refreshConversations, 5000).unref();
 void updates.check();
-setInterval(() => void updates.check(), quotaRefreshIntervalMs).unref();
+setInterval(() => void updates.check(), 15 * 60_000).unref();

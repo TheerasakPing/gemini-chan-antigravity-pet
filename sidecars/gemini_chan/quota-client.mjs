@@ -1,11 +1,40 @@
 import { execFile } from 'node:child_process';
-import { accessSync, constants, statSync } from 'node:fs';
+import { accessSync, constants, readFileSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, parse } from 'node:path';
 import { promisify } from 'node:util';
 import { emptyQuota, parseQuota } from './quota.mjs';
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * Returns a one-way fingerprint of the account currently selected in the
+ * Antigravity desktop host. Never returns or persists the email or credential
+ * scope itself. An empty string means the host exposes no readable identity.
+ */
+export function readAntigravityAccountFingerprint({
+  env = process.env, home = homedir(), platform = process.platform, appDataDir
+} = {}) {
+  const directory = appDataDir ?? (platform === 'darwin'
+    ? join(home, 'Library', 'Application Support', 'Antigravity')
+    : platform === 'win32'
+      ? join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'Antigravity')
+      : join(env.XDG_CONFIG_HOME || join(home, '.config'), 'Antigravity'));
+  let username = '';
+  let credentialScope = '';
+  try {
+    const storage = JSON.parse(readFileSync(join(directory, 'app_storage.json'), 'utf8'));
+    if (typeof storage?.['agy.onboarding.lastLoginUsername'] === 'string') {
+      username = storage['agy.onboarding.lastLoginUsername'].trim().toLowerCase();
+    }
+  } catch {}
+  try {
+    credentialScope = readFileSync(join(directory, 'credential-user-scope'), 'utf8').trim();
+  } catch {}
+  if (!username && !credentialScope) return '';
+  return createHash('sha256').update(`${username}\0${credentialScope}`).digest('hex');
+}
 
 const childEnvKeys = new Set([
   'HOME', 'USER', 'LOGNAME', 'USERPROFILE', 'USERNAME', 'HOMEDRIVE', 'HOMEPATH',

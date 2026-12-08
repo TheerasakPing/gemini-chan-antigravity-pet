@@ -1,5 +1,5 @@
 export const emptyQuota = { available: false, windows: {} };
-export const quotaRefreshIntervalMs = 15 * 60_000;
+export const quotaRefreshIntervalMs = 5 * 60_000;
 export const quotaSnapshotMaxAgeMs = 20 * 60_000;
 
 export const quotaGroups = [
