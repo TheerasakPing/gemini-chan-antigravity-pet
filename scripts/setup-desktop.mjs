@@ -13,9 +13,17 @@ const result = process.platform === 'win32'
   ? spawnSync('npm.cmd install --no-audit --no-fund', { ...options, shell: true })
   : spawnSync('npm', ['install', '--no-audit', '--no-fund'], options);
 if (result.error || result.status !== 0) {
-  console.error('Install Electron with npm install in %s, then toggle Desktop Pet in Antigravity.', desktopRuntimeDir);
+  console.error('Install Electron dependencies with npm in %s, then toggle Desktop Pet in Antigravity.', desktopRuntimeDir);
   if (result.error) console.error(result.error.message);
   process.exitCode = result.status ?? 1;
 } else {
-  console.log('Electron is ready. Toggle Desktop Pet in Antigravity.');
+  const electronInstaller = join(desktopRuntimeDir, 'node_modules', 'electron', 'install.js');
+  const install = spawnSync(process.execPath, [electronInstaller], { ...options, stdio: 'inherit' });
+  if (install.error || install.status !== 0) {
+    console.error('Electron binary installation failed. Run node %s manually.', electronInstaller);
+    if (install.error) console.error(install.error.message);
+    process.exitCode = install.status ?? 1;
+  } else {
+    console.log('Electron runtime is ready. Toggle Desktop Pet in Antigravity.');
+  }
 }
