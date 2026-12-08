@@ -2669,6 +2669,9 @@ test('native sidecar serves a parseable import-free /app.js bundle', t => {
     assert.match(bundleText, /function renderContextBreakdown/);
     assert.match(bundleText, /bell: \[/);
     assert.match(bundleText, /Desktop Pet/);
+    assert.ok([...bundleText].some(char => char.codePointAt(0) >= 0x0E00 && char.codePointAt(0) <= 0x0E7F));
+    assert.match(bundleText, /thaiCopy/);
+    assert.match(bundleText, /thaiActions/);
     assert.doesNotMatch(bundleText, /Sidebar only/);
     assert.doesNotMatch(bundleText, /^\s*(?:import|export)\s/m);
   `);

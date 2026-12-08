@@ -398,7 +398,7 @@ function browserAppBundle() {
     .replace(/^export\s+(?=(?:async\s+)?(?:function|const|let|var|class)\b)/gm, '');
   return () => {
     try {
-      const parts = ['i18n.mjs', 'quotes.mjs', 'sfx.mjs', '../../scripts/context-display.mjs',
+      const parts = ['i18n-th.mjs', 'i18n.mjs', 'quotes.mjs', 'sfx.mjs', '../../scripts/context-display.mjs',
         '../../desktop/quote-throttle.mjs', 'app.js']
         .map(file => strip(readFileSync(new URL('./' + file, import.meta.url), 'utf8')));
       const body = '(() => {\n"use strict";\n' + parts.join('\n') + '\n})();\n';
