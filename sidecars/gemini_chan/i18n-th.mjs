@@ -22,7 +22,7 @@ export const thaiCopy = {
   'Pet': 'ลูบหัว', 'Pet {name}': 'ลูบหัว {name}', '{count} pets': 'ลูบหัวแล้ว {count} ครั้ง',
   'Click to pet · Drag to move · Right-click for actions': 'คลิกเพื่อลูบหัว · ลากเพื่อย้าย · คลิกขวาเพื่อดูเมนู',
   'Show Pet': 'แสดงตัวละคร', 'Show Quota Ring': 'แสดงวงแหวนโควตา',
-  'Show Context Ring': 'แสดงวงแหวนบริบท', 'Quota Ring': 'วงแหวนโควตา',
+  'Show Context Ring': 'แสดงวงแหวนบริบท', 'Quota Ring': 'วงแหวนโควตา', 'Context Ring': 'วงแหวนบริบท',
   'Quota': 'โควตา', 'CTX': 'บริบท', 'Language': 'ภาษา',
   'Auto': 'อัตโนมัติ', 'Manual': 'กำหนดเอง',
   'Auto · Follow Agent': 'อัตโนมัติ · ติดตาม Agent',

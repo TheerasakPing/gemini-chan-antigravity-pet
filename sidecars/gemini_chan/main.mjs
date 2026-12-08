@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, watchFile, writeFileSync } from 'node:fs';
+import { readFileSync, watchFile } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDesktopController } from '../../scripts/desktop-pet.mjs';
@@ -10,7 +10,7 @@ import { findHostAppDataDir } from '../../scripts/context-engine.mjs';
 import {
   countRunningHookSessions, customQuotesPath, hookStatePath, quotaRefreshPath, quotaSnapshotPath, isConversationId,
   desktopMask, desktopRuntimeDir, desktopToyPath, displayKeys, readActiveConversation, readContextSnapshot, readHookState, readUnifiedConfig, reportVisibleConversation,
-  readJson, setUnifiedConfig, settingsPath, toggleDesktopMask, writeContextSnapshot, writeJson
+  readJson, readRegularText, setUnifiedConfig, settingsPath, toggleDesktopMask, withFileLock, writeAtomic, writeContextSnapshot, writeJson
 } from '../../scripts/runtime-paths.mjs';
 import { createContextSource } from './context.mjs';
 import { createConversationBubbles, createPetPokes, createSleepTaps, isWorking } from './interactions.mjs';
@@ -25,16 +25,15 @@ import { createUpdateChecker } from './update-checker.mjs';
 
 try {
   const runtimeDir = dirname(desktopRuntimeDir);
-  mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(runtimeDir, 'node-path'), process.execPath + '\n', { mode: 0o600 });
+  writeAtomic(join(runtimeDir, 'node-path'), process.execPath + '\n');
 } catch {}
 
 if (process.platform === 'win32') {
   try {
-    const path = new URL('../../hooks.json', import.meta.url);
-    const hooks = readFileSync(path, 'utf8');
+    const path = fileURLToPath(new URL('../../hooks.json', import.meta.url));
+    const hooks = readRegularText(path);
     const updated = hooks.replaceAll('./scripts/run-hook.sh', 'node ./scripts/hook-bridge.mjs');
-    if (updated !== hooks) writeFileSync(path, updated);
+    if (updated !== hooks) writeAtomic(path, updated);
   } catch {}
 }
 
@@ -43,7 +42,12 @@ const updates = createUpdateChecker();
 const readConfig = file => JSON.parse(readFileSync(new URL(file, import.meta.url), 'utf8'));
 const actions = readConfig('./actions.json');
 const builtInQuotes = readConfig('./quotes.json');
-const localizedQuotes = { zh: readConfig('./quotes-zh.json'), ja: readConfig('./quotes-ja.json'), th: readConfig('./quotes-th.json') };
+const localizedQuotes = {
+  zh: readConfig('./quotes-zh.json'),
+  'zh-TW': readConfig('./quotes-zh-TW.json'),
+  ja: readConfig('./quotes-ja.json'),
+  th: readConfig('./quotes-th.json')
+};
 const actionIds = actions.map(action => action.id);
 const videoDirectory = fileURLToPath(new URL('../../assets/videos/', import.meta.url));
 const idleState = createIdleCycle(actions.map(action => withVideo(videoDirectory, action)));
@@ -112,7 +116,7 @@ let quota = emptyQuota;
 let lastAvailableQuota = emptyQuota;
 let activeCount = 0;
 let quotaRequest;
-let quotaRefreshQueued = false;
+let queuedQuotaRequest;
 let lastActivity = Date.now();
 let lastBusy = 0;
 let quotaUpdatedAt = 0;
@@ -152,34 +156,35 @@ function checkQuotaAccount() {
 
 function refreshQuota() {
   if (quotaRequest) {
-    quotaRefreshQueued = true;
-    return quotaRequest;
+    // Each caller waits for at most the active and one trailing command.
+    queuedQuotaRequest ??= quotaRequest.then(() => {
+      queuedQuotaRequest = undefined;
+      return refreshQuota();
+    });
+    return queuedQuotaRequest;
   }
   quotaRequest = (async () => {
-    do {
-      quotaRefreshQueued = false;
-      const accountBefore = readAntigravityAccountFingerprint();
-      if (accountBefore !== quotaAccountFingerprint) clearQuotaForAccountChange(accountBefore);
-      const next = await fetchAgyQuota();
-      const accountAfter = readAntigravityAccountFingerprint();
-      const now = Date.now();
-      // If the user changed accounts while agy was querying, discard that
-      // response rather than attributing it to either account.
-      if (accountAfter !== accountBefore) {
-        clearQuotaForAccountChange(accountAfter);
-        quotaRefreshQueued = true;
-        continue;
-      }
-      if (next.available) {
-        if (quotaSignals(lastAvailableQuota, next).reset) resetUntil = now + resetMs;
-        quota = lastAvailableQuota = next;
-        quotaUpdatedAt = now;
-      } else {
-        quota = freshQuota(lastAvailableQuota, quotaUpdatedAt, now);
-      }
-      quotaChecked = true;
-      publishQuotaSnapshot();
-    } while (quotaRefreshQueued);
+    const accountBefore = readAntigravityAccountFingerprint();
+    if (accountBefore !== quotaAccountFingerprint) clearQuotaForAccountChange(accountBefore);
+    const next = await fetchAgyQuota().catch(() => emptyQuota);
+    const accountAfter = readAntigravityAccountFingerprint();
+    const now = Date.now();
+    // Never attribute a response to the wrong Google account. Queue one fresh
+    // read after the active request settles if the account changed mid-flight.
+    if (accountAfter !== accountBefore) {
+      clearQuotaForAccountChange(accountAfter);
+      void refreshQuota();
+      return;
+    }
+    if (next.available) {
+      if (quotaSignals(lastAvailableQuota, next).reset) resetUntil = now + resetMs;
+      quota = lastAvailableQuota = next;
+      quotaUpdatedAt = now;
+    } else {
+      quota = freshQuota(lastAvailableQuota, quotaUpdatedAt, now);
+    }
+    quotaChecked = true;
+    publishQuotaSnapshot();
   })().finally(() => { quotaRequest = null; });
   return quotaRequest;
 }
@@ -195,13 +200,29 @@ function refreshConversations(stored = readJson(hookStatePath)) {
 function publishQuotaSnapshot() {
   if (!quotaChecked) return;
   try {
-    const snapshot = { quota, quotaUpdatedAt, activeCount, lastBusy, resetUntil,
-      ...(quotaAccountFingerprint ? { accountFingerprint: quotaAccountFingerprint } : {}) };
-    if (!desktopPet.status().running) {
-      const { updatedAt, ...previous } = readJson(quotaSnapshotPath) ?? {};
-      if (JSON.stringify(previous) === JSON.stringify(snapshot)) return;
-    }
-    writeJson(quotaSnapshotPath, { ...snapshot, updatedAt: Date.now() });
+    const running = desktopPet.status().running;
+    withFileLock(quotaSnapshotPath, () => {
+      const now = Date.now();
+      const { updatedAt = 0, ...previous } = readJson(quotaSnapshotPath) ?? {};
+      const sameAccount = Boolean(quotaAccountFingerprint &&
+        previous.accountFingerprint === quotaAccountFingerprint);
+      const newer = sameAccount && previous.quotaUpdatedAt > quotaUpdatedAt;
+      const selectedAt = newer ? previous.quotaUpdatedAt : quotaUpdatedAt;
+      const selectedQuota = freshQuota(newer ? previous.quota : quota, selectedAt, now);
+      const snapshot = {
+        quota: selectedQuota, quotaUpdatedAt: selectedAt,
+        activeCount: updatedAt > now ? previous.activeCount ?? activeCount : activeCount,
+        lastBusy: Math.max(previous.lastBusy ?? 0, lastBusy),
+        resetUntil: Math.max(sameAccount ? previous.resetUntil ?? 0 : 0, resetUntil),
+        ...(quotaAccountFingerprint ? { accountFingerprint: quotaAccountFingerprint } : {})
+      };
+      if (newer) {
+        quota = lastAvailableQuota = selectedQuota;
+        quotaUpdatedAt = selectedAt;
+      }
+      if (!running && JSON.stringify(previous) === JSON.stringify(snapshot)) return;
+      writeJson(quotaSnapshotPath, { ...snapshot, updatedAt: Math.max(updatedAt, now) });
+    });
   } catch {
     // A storage failure should not interrupt the native pane.
   }
@@ -481,7 +502,10 @@ app.api('/api/conversation/visible', data => {
 function saveShared(data, patch) {
   if (!setUnifiedConfig(patch)) return jsonResponse({ error: 'Invalid setting or storage busy.' }, 400);
   const config = readUnifiedConfig();
-  if (displayKeys.some(key => Object.hasOwn(patch, key))) reconcileDesktop(config);
+  if (displayKeys.some(key => Object.hasOwn(patch, key)) ||
+      Object.hasOwn(patch, 'quotaRingDisplay') || Object.hasOwn(patch, 'contextRingDisplay')) {
+    reconcileDesktop(config);
+  }
   if (patch.checkUpdates === true) void updates.check();
   return snapshot(data);
 }

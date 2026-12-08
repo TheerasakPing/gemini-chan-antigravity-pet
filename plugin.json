@@ -3,7 +3,7 @@
   "name": "gemini-chan",
   "displayName": "Gemini-chan",
   "version": "1.0.4",
-  "description": "An interactive Gemini-chan companion for Antigravity with 29 animations, a native sidebar, floating desktop pet, Model Quota and Context rings, and English, Chinese, Japanese, and Thai support.",
+  "description": "An interactive Gemini-chan companion for Antigravity with 29 WebM animations, native sidebar, floating desktop pet, live Model Quota and Context rings, English, Simplified Chinese, Traditional Chinese, Japanese, and Thai support.",
   "logo": "assets/logo.png",
   "author": {
     "name": "OrangeOrcaDraws",

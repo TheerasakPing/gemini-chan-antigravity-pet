@@ -1,13 +1,21 @@
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, watchFile, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, watchFile, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize, parse, sep } from 'node:path';
 import { languages, normalizeLanguage } from '../sidecars/gemini_chan/i18n.mjs';
 import { isQuotaSelection } from '../sidecars/gemini_chan/quota.mjs';
 import { leasedWork } from './pose-scheduler.mjs';
+import { desktopAnchorPoint } from '../desktop/layout.mjs';
 
 // Use the same home-relative path in both processes. Plugin hooks and sidecars
 // receive different environment variables from the host.
-const runtime = process.env.GEMINI_CHAN_DATA_DIR || join(homedir(), '.antigravity-gemini-chan');
+export function resolveRuntimeDirectory(value = process.env.GEMINI_CHAN_DATA_DIR, home = homedir()) {
+  const absolute = typeof value === 'string' && isAbsolute(value) &&
+    (sep !== '\\' || parse(value).root.length > 1);
+  return absolute ? normalize(value) : join(home, '.antigravity-gemini-chan');
+}
+
+export const runtimeDataDirectory = resolveRuntimeDirectory();
+const runtime = runtimeDataDirectory;
 export const hookStatePath = join(runtime, 'state.json');
 export const settingsPath = join(runtime, 'settings.json');
 export const quotaSelectionPath = join(runtime, 'quota-selection.json');
@@ -86,27 +94,47 @@ export function isDesktopSide(side) {
 
 export const displayKeys = ['showPet', 'showQuotaRing', 'showContextRing'];
 export const desktopScales = [0.6, 0.8, 1, 1.2, 1.4];
+export const desktopPositionKeys = {
+  character: 'characterPosition', quota: 'quotaRingPosition', context: 'contextRingPosition'
+};
+const positionKeys = Object.values(desktopPositionKeys);
+const isPoint = point => Boolean(point && Number.isSafeInteger(point.x) && Number.isSafeInteger(point.y));
+const positions = Object.fromEntries(positionKeys.map(key => [key, null]));
+const ringDisplayModes = ['always', 'click', 'hidden'];
+const isRingDisplay = value => ringDisplayModes.includes(value);
 const allDesktopItems = (1 << displayKeys.length) - 1;
 const booleanDefaults = {
   showPet: true, showQuotaRing: true, showContextRing: true,
-  sfxEnabled: false, showBubble: true, quietBubbles: true, alwaysOnTop: true,
-  showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: true, checkUpdates: true, autoMode: true
+  sfxEnabled: false, showBubble: true, quietBubbles: true, alwaysOnTop: true, showDockIcon: false,
+  showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: true, checkUpdates: true, autoMode: true,
+  ignoreReducedMotion: false
 };
 const pinnableActions = new Set(JSON.parse(readFileSync(new URL('../sidecars/gemini_chan/actions.json', import.meta.url), 'utf8'))
   .filter(action => action.oneShot !== true).map(action => action.id));
 const validators = {
   ...Object.fromEntries(Object.keys(booleanDefaults).map(key => [key, value => typeof value === 'boolean'])),
+  ...Object.fromEntries(positionKeys.map(key => [key, value => value === null || isPoint(value)])),
   language: value => Object.hasOwn(languages, value),
   side: isDesktopSide,
   scale: value => desktopScales.includes(value),
   quotaSelection: isQuotaSelection,
   pinned: value => value === null || pinnableActions.has(value),
-  contextRingMode: value => value === 'percent' || value === 'tokens'
+  contextRingMode: value => value === 'percent' || value === 'tokens',
+  quotaRingDisplay: isRingDisplay,
+  contextRingDisplay: isRingDisplay,
+  edgeInset: value => Number.isInteger(value) && value >= 0 && value <= 96
 };
 const lockWait = new Int32Array(new SharedArrayBuffer(4));
 
 export function desktopMask(config) {
   return displayKeys.reduce((mask, key, index) => mask | (config[key] ? 1 << index : 0), 0);
+}
+
+function normalizeRingDisplay(mode, visible) {
+  if (!isRingDisplay(mode)) return visible ? 'always' : 'hidden';
+  if (!visible && mode === 'always') return 'hidden';
+  if (visible && mode === 'hidden') return 'always';
+  return mode;
 }
 
 function normalizeConfig(data) {
@@ -116,6 +144,10 @@ function normalizeConfig(data) {
   const savedMask = data?.lastActiveDesktopMask;
   return {
     ...visibility,
+    quotaRingDisplay: normalizeRingDisplay(data?.quotaRingDisplay, visibility.showQuotaRing),
+    contextRingDisplay: normalizeRingDisplay(data?.contextRingDisplay, visibility.showContextRing),
+    ...Object.fromEntries(positionKeys.map(key => [key, isPoint(data?.[key])
+      ? { x: data[key].x, y: data[key].y } : null])),
     pinned: pinnableActions.has(data?.pinned) ? data.pinned : null,
     lastActiveDesktopMask: mask || (Number.isInteger(savedMask) && savedMask > 0 && savedMask <= allDesktopItems
       ? savedMask : allDesktopItems),
@@ -124,6 +156,7 @@ function normalizeConfig(data) {
     scale: validators.scale(data?.scale) ? data.scale : 1,
     quotaSelection: isQuotaSelection(data?.quotaSelection) ? data.quotaSelection : 'gemini:5h',
     contextRingMode: validators.contextRingMode(data?.contextRingMode) ? data.contextRingMode : 'percent',
+    edgeInset: validators.edgeInset(data?.edgeInset) ? data.edgeInset : 0,
     revision: Number.isSafeInteger(data?.revision) && data.revision > 0 ? data.revision : 1
   };
 }
@@ -165,10 +198,12 @@ function reclaimLock(lock) {
   try {
     const owner = statSync(lock);
     const [pid, writtenAt] = readFileSync(lock, 'utf8').split(':').map(Number);
-    let stale = Date.now() - (writtenAt > 0 ? writtenAt : owner.mtimeMs) > 2000;
-    if (!stale && Number.isSafeInteger(pid) && pid > 0) {
+    let stale = false;
+    if (Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff) {
       try { process.kill(pid, 0); }
       catch (error) { stale = error.code === 'ESRCH'; }
+    } else {
+      stale = Date.now() - (Number.isFinite(writtenAt) && writtenAt > 0 ? writtenAt : owner.mtimeMs) > 2000;
     }
     if (stale && sameLock(lock, owner)) unlinkSync(lock);
   } catch (error) {
@@ -207,19 +242,33 @@ export function withFileLock(path, write) {
   }
 }
 
+function normalizeStoredConfig(path, stored, legacyDesktop, migratePosition) {
+  const config = normalizeConfig(stored);
+  if (!migratePosition) return config;
+  const legacy = readJson(join(dirname(path), 'desktop-settings.json')) ?? legacyDesktop;
+  if (isPoint(legacy?.position)) {
+    const side = isDesktopSide(legacy.positionSide) ? legacy.positionSide : config.side;
+    config.characterPosition = desktopAnchorPoint(legacy.position, side, config.scale, { showPet: true });
+  }
+  return config;
+}
+
 export function readUnifiedConfig(path = unifiedConfigPath, legacyDesktop) {
   const stored = readJson(path);
   const ready = config => config && Object.hasOwn(config, 'autoMode') && Object.hasOwn(config, 'pinned');
-  if (ready(stored)) return normalizeConfig(stored);
-  const migrated = migrateConfig(path, legacyDesktop, stored);
+  const positionsReady = config => ready(config) && Object.hasOwn(config, 'characterPosition');
+  if (positionsReady(stored)) return normalizeConfig(stored);
+  const migrate = config => normalizeStoredConfig(path, ready(config) ? config : migrateConfig(path, legacyDesktop, config),
+    legacyDesktop, !Object.hasOwn(config ?? {}, 'characterPosition'));
+  const migrated = migrate(stored);
   try {
     return withFileLock(path, () => {
       const existing = readJson(path);
-      if (ready(existing)) return normalizeConfig(existing);
-      const next = existing ? migrateConfig(path, legacyDesktop, existing) : migrated;
+      if (positionsReady(existing)) return normalizeConfig(existing);
+      const next = existing ? migrate(existing) : migrated;
       writeJson(path, next);
       return next;
-    }) || migrateConfig(path, legacyDesktop, readJson(path));
+    }) || migrate(readJson(path));
   } catch {
     return migrated;
   }
@@ -245,9 +294,13 @@ export function watchUnifiedConfig(onChange, path = unifiedConfigPath) {
 function changeConfig(path, change) {
   return withFileLock(path, () => {
     const stored = readJson(path);
-    const current = stored && Object.hasOwn(stored, 'pinned') ? normalizeConfig(stored) : migrateConfig(path, undefined, stored);
+    const ready = stored && Object.hasOwn(stored, 'pinned');
+    const current = normalizeStoredConfig(path, ready ? stored : migrateConfig(path, undefined, stored), undefined,
+      !Object.hasOwn(stored ?? {}, 'characterPosition'));
     const next = change(current);
-    if (stored && Object.keys(next).every(key => next[key] === current[key])) return true;
+    if (ready && Object.hasOwn(stored, 'characterPosition') && Object.keys(next).every(key =>
+      next[key] === current[key] || (positionKeys.includes(key) && next[key]?.x === current[key]?.x &&
+        next[key]?.y === current[key]?.y))) return true;
     writeJson(path, normalizeConfig({ ...current, ...next, revision: stored ? current.revision + 1 : current.revision }));
     return true;
   });
@@ -258,7 +311,21 @@ export function setUnifiedConfig(patch, path = unifiedConfigPath) {
   if (!entries.length || !entries.every(([key, value]) => Object.hasOwn(validators, key) && validators[key](value))) {
     return false;
   }
-  return changeConfig(path, () => patch);
+  return changeConfig(path, current => {
+    const next = { ...patch };
+    for (const [modeKey, boolKey] of [['quotaRingDisplay', 'showQuotaRing'], ['contextRingDisplay', 'showContextRing']]) {
+      if (Object.hasOwn(next, modeKey)) {
+        next[boolKey] = next[modeKey] !== 'hidden';
+      } else if (Object.hasOwn(next, boolKey) && !Object.hasOwn(next, modeKey)) {
+        next[modeKey] = next[boolKey] ? (current[modeKey] === 'click' ? 'click' : 'always') : 'hidden';
+      }
+    }
+    return next;
+  });
+}
+
+export function resetDesktopPositions(path = unifiedConfigPath) {
+  return setUnifiedConfig(positions, path);
 }
 
 export function toggleDesktopMask(path = unifiedConfigPath) {
@@ -336,20 +403,22 @@ export function reportVisibleConversation(report, path = activeConversationPath,
   if (!(isConversationId(conversationId) || (conversationId === null && explicitEmpty === true)) ||
       !Number.isFinite(activatedAt) || activatedAt <= 0) return false;
 
-  const current = readJson(path);
-  // Client activation order is compared only within a live lease. Lease
-  // freshness itself always uses the server clock, including after sleep.
-  if (hasFreshLease(current, now) && (activatedAt < current.activatedAt ||
-      (activatedAt === current.activatedAt && conversationId !== current.conversationId))) return false;
-  const host = typeof appDataDir === 'string' && isAbsolute(appDataDir) ? appDataDir : current?.appDataDir;
-  // UI state polls faster than the existing foreground lease needs renewal.
-  if (current?.activatedAt === activatedAt && current.conversationId === conversationId &&
-      current.appDataDir === host && now >= current.updatedAt && now - current.updatedAt < 750) return true;
-  writeJson(path, {
-    conversationId, ...(conversationId === null && { explicitEmpty: true }),
-    ...(host && { appDataDir: host }), activatedAt, updatedAt: now
+  return withFileLock(path, () => {
+    const current = readJson(path);
+    // Client activation order is compared only within a live lease. Lease
+    // freshness itself always uses the server clock, including after sleep.
+    if (hasFreshLease(current, now) && (activatedAt < current.activatedAt ||
+        (activatedAt === current.activatedAt && conversationId !== current.conversationId))) return false;
+    const host = typeof appDataDir === 'string' && isAbsolute(appDataDir) ? appDataDir : current?.appDataDir;
+    // UI state polls faster than the existing foreground lease needs renewal.
+    if (current?.activatedAt === activatedAt && current.conversationId === conversationId &&
+        current.appDataDir === host && now >= current.updatedAt && now - current.updatedAt < 750) return true;
+    writeJson(path, {
+      conversationId, ...(conversationId === null && { explicitEmpty: true }),
+      ...(host && { appDataDir: host }), activatedAt, updatedAt: now
+    });
+    return true;
   });
-  return true;
 }
 
 export function readContextSnapshot(path = contextSnapshotPath, now = Date.now()) {
@@ -364,14 +433,35 @@ export function writeContextSnapshot({ context, appDataDir, activity }, path = c
 
 let writeSequence = 0;
 
-export function writeJson(path, value) {
+export function readRegularText(path) {
+  const entry = lstatSync(path);
+  if (!entry.isFile()) throw new Error('Expected a regular file');
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino) {
+      throw new Error('File changed while opening');
+    }
+    return readFileSync(fd, 'utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function writeAtomic(path, value) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = path + '.' + process.pid + '.' + Date.now() + '.' + writeSequence++ + '.tmp';
-  writeFileSync(temporary, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
+  const fd = openSync(temporary, 'wx', 0o600);
   try {
+    try { writeFileSync(fd, value); }
+    finally { closeSync(fd); }
     renameSync(temporary, path);
   } finally {
     // A successful rename already removed the temporary filename.
     try { unlinkSync(temporary); } catch {}
   }
+}
+
+export function writeJson(path, value) {
+  writeAtomic(path, JSON.stringify(value));
 }

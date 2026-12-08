@@ -10,7 +10,19 @@ const actionButtons = new Map();
 const imageCache = new Map();
 const videoCache = new Map();
 const placeholder = $('sprite').querySelector('.placeholder').cloneNode(true);
-const motion = matchMedia('(prefers-reduced-motion: reduce)');
+const reducedMotionQuery = matchMedia('(prefers-reduced-motion: reduce)');
+const motionListeners = new Set();
+const motion = {
+  get matches() { return !data?.display?.ignoreReducedMotion && reducedMotionQuery.matches; },
+  addEventListener(type, listener) {
+    if (type === 'change') motionListeners.add(listener);
+    reducedMotionQuery.addEventListener(type, listener);
+  },
+  removeEventListener(type, listener) {
+    if (type === 'change') motionListeners.delete(listener);
+    reducedMotionQuery.removeEventListener(type, listener);
+  }
+};
 const quotaRows = new Map();
 let data;
 let shown;
@@ -19,9 +31,10 @@ let pickers;
 const label = (key, values) => t(language, key, values);
 const sound = createSoundPlayer(window.AudioContext, () => Boolean(data?.settings.sfxEnabled));
 const displaySwitches = ['showPet', 'showQuotaRing', 'showContextRing'];
-const settingSwitches = [...displaySwitches, 'alwaysOnTop', 'showSidecarDesktopControls', 'showSidecarContextCard',
-  'showSidecarQuotaCard', 'checkUpdates', 'showBubble', 'quietBubbles', 'sfxEnabled'];
-const settingChoices = ['side', 'scale', 'contextRingMode', 'quotaSelection', 'language'];
+const settingSwitches = ['showPet', 'alwaysOnTop', 'showDockIcon', 'showSidecarDesktopControls', 'showSidecarContextCard',
+  'showSidecarQuotaCard', 'checkUpdates', 'showBubble', 'quietBubbles', 'sfxEnabled', 'ignoreReducedMotion'];
+const settingChoices = ['quotaRingDisplay', 'contextRingDisplay', 'side', 'scale', 'edgeInset', 'contextRingMode', 'quotaSelection', 'language'];
+let editingEdgeInset = false;
 let contextKey;
 let quoteTimer;
 let clearVisual;
@@ -41,10 +54,10 @@ let updateFeedback;
 let lastQuota;
 let quotaInteractive;
 
-async function request(path, body) {
+async function request(path, body, signal) {
   const fetcher = window.sidecar?.fetch?.bind(window.sidecar) || window.fetch.bind(window);
   return fetcher(path, body === undefined ? {} : {
-    method: 'POST',
+    method: 'POST', signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   });
@@ -72,9 +85,9 @@ function conversationDetails(id) {
   return id === undefined ? {} : { conversationId: id };
 }
 
-async function json(path, body) {
+async function json(path, body, signal) {
   const response = await request(path, body === undefined ? undefined
-    : { ...conversationDetails(currentConversationId()), ...body });
+    : { ...conversationDetails(currentConversationId()), ...body }, signal);
   if (!response.ok) throw new Error('Request failed');
   return response.json();
 }
@@ -384,6 +397,10 @@ function setLanguage(value) {
 function render(snapshot) {
   const previous = data;
   data = snapshot;
+  const ignoreReducedMotion = Boolean(snapshot.display?.ignoreReducedMotion);
+  const motionChanged = Boolean(previous?.display?.ignoreReducedMotion) !== ignoreReducedMotion;
+  document.documentElement.toggleAttribute?.('data-ignore-reduced-motion', ignoreReducedMotion);
+  if (motionChanged) for (const listener of motionListeners) listener();
   const newLanguage = normalizeLanguage(snapshot.language) !== language;
   if (newLanguage) {
     setLanguage(snapshot.language);
@@ -550,7 +567,13 @@ $('update-dismiss').addEventListener('click', () => {
 
 function renderSettings(config) {
   for (const key of settingSwitches) $('pref-' + key).checked = config[key] === true;
-  for (const key of settingChoices) $('pref-' + key).value = String(config[key] ?? '');
+  for (const key of settingChoices) {
+    if (key !== 'edgeInset' || !editingEdgeInset) $('pref-' + key).value = String(config[key] ?? '');
+  }
+  $('pref-quotaRingDisplay').value = config.showQuotaRing === false ? 'hidden' : config.quotaRingDisplay ?? 'always';
+  $('pref-contextRingDisplay').value = config.showContextRing === false ? 'hidden' : config.contextRingDisplay ?? 'always';
+  const edgeValue = $('pref-edgeInset-value');
+  if (edgeValue && !editingEdgeInset) edgeValue.textContent = (config.edgeInset ?? 0) + 'px';
   document.documentElement.dataset.desktopControls = String(config.showSidecarDesktopControls !== false);
   const active = data?.desktopPet?.active === true;
   const visible = active && displaySwitches.some(key => config[key]);
@@ -702,12 +725,30 @@ async function poll() {
 let revisionOfData = 0;
 let connectionFailed = false;
 
+async function quotaMutation(path, body) {
+  const controller = new AbortController();
+  let timer;
+  try {
+    const deadline = new Promise((_resolve, reject) => {
+      // An active plus one trailing refresh can each try both bounded CLI commands.
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error('Quota refresh timed out'));
+      }, 125_000);
+    });
+    return await Promise.race([json(path, body, controller.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function update(path, body, failure = 'Gemini-chan could not save the change.') {
   pending++;
   revisionOfData++;
   mutations = mutations.then(async () => {
     try {
-      render(await json(path, typeof body === 'function' ? body() : body));
+      const payload = typeof body === 'function' ? body() : body;
+      render(await (path === '/api/quota/refresh' ? quotaMutation(path, payload) : json(path, payload)));
       showNotice('');
     } catch {
       showNotice(failure);
@@ -815,8 +856,20 @@ $('settings-button').addEventListener('click', () => {
 });
 for (const key of [...settingSwitches, ...settingChoices]) {
   const control = $('pref-' + key);
+  if (key === 'edgeInset') {
+    control.addEventListener('input', () => {
+      editingEdgeInset = true;
+      const edgeValue = $('pref-edgeInset-value');
+      if (edgeValue) edgeValue.textContent = control.value + 'px';
+    });
+    control.addEventListener('pointercancel', () => {
+      editingEdgeInset = false;
+      if (data?.display) renderSettings(data.display);
+    });
+  }
   control.addEventListener('change', () => {
-    const value = settingSwitches.includes(key) ? control.checked : key === 'scale' ? Number(control.value) : control.value;
+    if (key === 'edgeInset') editingEdgeInset = false;
+    const value = settingSwitches.includes(key) ? control.checked : key === 'scale' || key === 'edgeInset' ? Number(control.value) : control.value;
     if (key === 'sfxEnabled' && value) void sound.unlock();
     void update('/api/presentation', { key, value }).then(() => {
       if (data?.display) renderSettings(data.display);

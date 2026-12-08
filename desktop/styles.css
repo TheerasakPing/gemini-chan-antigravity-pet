@@ -108,7 +108,7 @@ body[data-side="right"] .bubble[data-bubble-style="thought"] .quote-line::after 
   cursor: pointer;
 }
 #quote.is-popping { pointer-events: none; }
-html:is([lang="zh"], [lang="ja"]) #quote.bubble { font-size: 18px; }
+html:is([lang="zh"], [lang="zh-TW"], [lang="ja"]) #quote.bubble { font-size: 18px; }
 html[lang="th"] #quote.bubble { font-size: 17px; line-height: 1.5; }
 #ring-report {
   pointer-events: auto;
@@ -128,15 +128,12 @@ html[lang="th"] #quote.bubble { font-size: 17px; line-height: 1.5; }
 }
 #ring-report[data-context-report] {
   width: 244px;
-  padding: 10px 12px;
-  border: 1px solid #9ebce950;
-  background: #171e2ce8;
-  backdrop-filter: blur(14px);
+  padding: 12px 15px;
   --context-track: #edf4ff23;
   --context-meta: #d1dcec;
   --context-value: #f1f5f9;
 }
-#ring-report[data-context-report]::before,
+#ring-report[data-context-report]::before { clip-path: none; }
 #ring-report[data-context-report] .bubble-tail { display: none; }
 #context-report-value { margin-bottom: 5px; font-size: 16px; }
 #context-report-bar { height: 6px; }
@@ -249,15 +246,12 @@ body:has(#character:not([hidden])) .rings { translate: calc(var(--toward-pet) * 
   pointer-events: none;
 }
 body[data-side="right"] .context-tip { left: 0; right: auto; }
-body:not(:has(#ring-report:not([hidden]))) #context-ring:is(:hover, :focus-visible) .context-tip { display: block; }
-#context-ring { --ring-accent: #6cdbdf; width: 56px; grid-template-rows: 56px; margin-top: -2px; }
-#context-ring svg { width: 56px; height: 56px; }
+body:not(:has(#ring-report:not([hidden]))) #context-ring:is(:hover, :focus-visible) .context-tip { display: grid; gap: 5px; }
+#context-ring { --ring-accent: #6cdbdf; }
 #context-ring .quota-track { stroke: #c1e8ef44; }
 #context-ring:not([data-has-usage]) .quota-progress { opacity: 0; }
 #context-ring .quota-progress { transition: stroke-dasharray .24s ease, stroke .24s ease; }
-.context-inner-track { stroke: #c1e8ef25; stroke-width: .55px; }
 .context-origin { fill: #8de4e5; stroke: none; }
-.context-value { font-size: 14px; }
 #context-ring[data-tone="warm"] { --ring-accent: #efbd6a; }
 #context-ring[data-tone="high"], #quota-ring[data-low] { --ring-accent: #f28b82; }
 .quota-track { stroke: rgba(255, 255, 255, 0.14); }
@@ -357,17 +351,67 @@ body:not(:has(#ring-report:not([hidden]))) #context-ring:is(:hover, :focus-visib
   to { opacity: 0; transform: translateY(-15px); }
 }
 @media (prefers-reduced-motion: reduce) {
-  #context-ring:not([data-has-usage]) .quota-progress { opacity: 0; }
-#context-ring .quota-progress { transition: none; }
-  .bubble.popping { animation: none; }
-  .compaction-amount { animation: none; }
-  #frames { transform: none !important; will-change: auto; }
+  :root:not([data-ignore-reduced-motion]) #context-ring:not([data-has-usage]) .quota-progress { opacity: 0; }
+  :root:not([data-ignore-reduced-motion]) #context-ring .quota-progress { transition: none; }
+  :root:not([data-ignore-reduced-motion]) .bubble.popping { animation: none; }
+  :root:not([data-ignore-reduced-motion]) .compaction-amount { animation: none; }
+  :root:not([data-ignore-reduced-motion]) #frames { transform: none !important; will-change: auto; }
 }
 
 
-body[data-rings-only] .bubble-space:has(#ring-report:not([hidden])) {
-  align-content: end;
-  padding: 0 0 92px;
+/* Each meter has its own window with enough space for the tooltip and card. */
+body:is([data-role="quota"], [data-role="context"]) {
+  display: block;
+  position: relative;
 }
-body[data-rings-only] #ring-report::before { clip-path: none; }
-body[data-rings-only] #ring-report .bubble-tail { display: none; }
+body:is([data-role="quota"], [data-role="context"]) .rings {
+  position: absolute;
+  inset: var(--ring-y) auto auto var(--ring-x);
+  margin: 0;
+  translate: -50% -50%;
+}
+body[data-role="context"] .context-tip {
+  left: clamp(calc(10px - var(--ring-x) + 26px), 0px, calc(100vw - var(--ring-x) + 16px - 200px));
+  right: auto;
+  width: max-content;
+  max-width: min(200px, calc(100vw - 20px));
+  white-space: normal;
+  text-align: left;
+  --context-track: #edf4ff23;
+  --context-meta: #d1dcec;
+  --context-value: #f1f5f9;
+}
+.context-tip .context-category { font-size: 10px; }
+.context-tip .context-bar { height: 5px; }
+body[data-role="context"][data-tip-below] .context-tip {
+  bottom: auto;
+  top: calc(100% + 9px);
+}
+body:is([data-role="quota"], [data-role="context"]) .bubble-space {
+  display: contents;
+}
+body:is([data-role="quota"], [data-role="context"]) #ring-report {
+  position: absolute;
+  max-width: calc(100% - 20px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+body:is([data-role="quota"], [data-role="context"]) #ring-report::before { clip-path: none; }
+body:is([data-role="quota"], [data-role="context"]) #ring-report .bubble-tail {
+  display: none;
+}
+#ring-report-title { padding-inline-end: 22px; }
+#ring-report-close {
+  position: absolute;
+  inset: 5px 6px auto auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: 19px/1 system-ui, sans-serif;
+}
+#ring-report-close:hover { background: #ffffff26; }

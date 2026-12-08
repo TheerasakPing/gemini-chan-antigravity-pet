@@ -55,12 +55,12 @@ export function createQuotePicker({ states, ambient }, random = Math.random) {
 
 
 // The original custom file shape augments English. Localized additions can
-// live under languages.zh / languages.ja without mixing languages in a bubble.
+// live under languages.zh / languages['zh-TW'] / languages.ja without mixing languages in a bubble.
 export function mergeLocalizedQuotes(actionIds, builtIn, localized, custom) {
   return {
     en: mergeQuotes(actionIds, builtIn, custom),
-    zh: mergeQuotes(actionIds, localized.zh, custom?.languages?.zh),
-    ja: mergeQuotes(actionIds, localized.ja, custom?.languages?.ja),
-    th: mergeQuotes(actionIds, localized.th ?? builtIn, custom?.languages?.th)
+    ...Object.fromEntries(Object.entries(localized ?? {}).map(([language, book]) => [
+      language, mergeQuotes(actionIds, book, custom?.languages?.[language])
+    ]))
   };
 }
