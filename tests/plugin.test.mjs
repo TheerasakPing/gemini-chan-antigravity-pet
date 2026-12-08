@@ -24,6 +24,7 @@ import { createQuotePicker, mergeLocalizedQuotes, mergeQuotes } from '../sidecar
 import { emptyQuota, parseQuota, quotaPool, quotaSignals, quotaSnapshotMaxAgeMs } from '../sidecars/gemini_chan/quota.mjs';
 import { fetchAgyQuota, resolveAgyExecutable } from '../sidecars/gemini_chan/quota-client.mjs';
 import { formatCountdown, formatPercent } from '../sidecars/gemini_chan/quota-format.mjs';
+import { thaiCopy } from '../sidecars/gemini_chan/i18n-th.mjs';
 import { characterPack, createAntigravityAdapter } from '../desktop/adapters/antigravity.mjs';
 import { actionPlaybackRate, createActionPlayback, createTokenReward, createVideoSlots, dragAction, dragInteracts } from '../desktop/action-playback.mjs';
 import { createToyRenderer, createWandPhysics, featherGesture } from '../desktop/toy-renderer.mjs';
@@ -2054,6 +2055,12 @@ test('countdown and percentage render readable thresholds', () => {
   assert.equal(formatCountdown('2026-12-06T10:00:00.000Z', now), 'Reset due');
   assert.equal(formatCountdown(null, now), null);
   assert.equal(formatCountdown('2026-12-12T18:21:30.000Z', now), 'Resets in 6d 8h');
+  const thaiHours = String.fromCodePoint(0x0E0A, 0x0E21, 0x2E);
+  const thaiMinutes = String.fromCodePoint(0x0E19, 0x0E32, 0x0E17, 0x0E35);
+  const thaiShort = String.fromCodePoint(0x0E19, 0x0E49, 0x0E2D, 0x0E22, 0x0E01, 0x0E27, 0x0E48, 0x0E32, 0x20, 0x31, 0x20, 0x0E19, 0x0E32, 0x0E17, 0x0E35);
+  assert.equal(formatCountdown(early, now, 'th'), thaiCopy['Resets in {time}'].replace('{time}', `4 ${thaiHours} 21 ${thaiMinutes}`));
+  assert.equal(formatCountdown('2026-12-06T10:00:01.000Z', now, 'th'), thaiCopy['Resets in {time}'].replace('{time}', thaiShort));
+  assert.equal(formatCountdown('2026-12-06T10:00:00.000Z', now, 'th'), thaiCopy['Reset due']);
   assert.equal(formatPercent(0.988), '99%');
   assert.equal(formatPercent(0.145), '15%');
   assert.equal(formatPercent(1), '100%');
