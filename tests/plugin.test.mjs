@@ -1515,7 +1515,7 @@ test('desktop toggle probes PID liveness, launches once and requests a clean qui
     if (!running) throw Object.assign(new Error('dead'), { code: 'ESRCH' });
   };
   const controller = createDesktopController(join(runtime, 'missing'), {
-    ...paths, platform: 'win32', signal,
+    ...paths, platform: 'win32', signal, runtimeDir: join(runtime, 'runtime'),
     async wait() {
       assert.deepEqual(readJson(paths.quitPath), instance);
       clearDesktopRecord(paths.pidPath, instance);
