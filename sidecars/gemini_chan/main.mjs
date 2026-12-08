@@ -43,7 +43,7 @@ const updates = createUpdateChecker();
 const readConfig = file => JSON.parse(readFileSync(new URL(file, import.meta.url), 'utf8'));
 const actions = readConfig('./actions.json');
 const builtInQuotes = readConfig('./quotes.json');
-const localizedQuotes = { zh: readConfig('./quotes-zh.json'), ja: readConfig('./quotes-ja.json') };
+const localizedQuotes = { zh: readConfig('./quotes-zh.json'), ja: readConfig('./quotes-ja.json'), th: readConfig('./quotes-th.json') };
 const actionIds = actions.map(action => action.id);
 const videoDirectory = fileURLToPath(new URL('../../assets/videos/', import.meta.url));
 const idleState = createIdleCycle(actions.map(action => withVideo(videoDirectory, action)));

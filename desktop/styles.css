@@ -1,6 +1,6 @@
 :root {
   background: transparent;
-  font-family: system-ui, sans-serif;
+  font-family: "Leelawadee UI", "Noto Sans Thai", Tahoma, system-ui, sans-serif;
   --pink: #D69BB8;
   --focus: #8AB4F8;
   --stage-width: 380px;
@@ -109,6 +109,7 @@ body[data-side="right"] .bubble[data-bubble-style="thought"] .quote-line::after 
 }
 #quote.is-popping { pointer-events: none; }
 html:is([lang="zh"], [lang="ja"]) #quote.bubble { font-size: 18px; }
+html[lang="th"] #quote.bubble { font-size: 17px; line-height: 1.5; }
 #ring-report {
   pointer-events: auto;
   width: 236px;

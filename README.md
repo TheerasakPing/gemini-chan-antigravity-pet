@@ -28,7 +28,7 @@
 - **English, 中文, and 日本語 built in.** Switch languages from either the sidebar or desktop menu for full UI, menus, meter details, and all 29 action quote pools.
 - **Quiet rainbow-glow bubbles & gentle wind-chime SFX.** Unified dark slate bubbles with a soft Gemini rainbow border announce key task/quota moments without spamming your screen. Optional Web Audio SFX play subtle wind-chime / marimba tones tailored to headpats, work pokes, and task completions.
 - **Interactive reactions & desk toys.** Pet her while idle, poke her while she is working for a quick “busy coding” reaction, or pull out a Feather Wand / Yarn Ball on the desktop. Pin any pose and click **↺ Auto** anytime to resume following Antigravity.
-- **Zero prompt context & easy to extend.** All hook, quota, and context tracking stay local and out of your model prompt. Add custom quotes via `custom-quotes.json` (EN/ZH/JA) or add new actions in `actions.json`.
+- **Zero prompt context & easy to extend.** All hook, quota, and context tracking stay local and out of your model prompt. Add custom quotes via `custom-quotes.json` (EN/ZH/JA/TH) or add new actions in `actions.json`. This Thai-localized fork adds a fourth locale (???); see [README.th.md](README.th.md) and [UPSTREAM.md](UPSTREAM.md).
 
 ## Quick Install
 
@@ -37,7 +37,7 @@ Use the **Antigravity desktop app** with sidecar support, **Node.js 22.12 or lat
 ### 1. Install with the CLI · macOS and Linux
 
 ```sh
-agy plugin install https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet
+agy plugin install https://github.com/TheerasakPing/gemini-chan-antigravity-pet
 ```
 
 Restart Antigravity. In the conversation’s Overview panel, open **Plugins → Gemini-chan** to launch her in the side panel. If the plugin is disabled, run `agy plugin enable gemini-chan` and restart the app.
@@ -47,13 +47,13 @@ Restart Antigravity. In the conversation’s Overview panel, open **Plugins → 
 Copy this into an Antigravity conversation and approve the terminal command when prompted.
 
 ```text
-Install Gemini-chan by running agy plugin install https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet, then tell me where to open her panel.
+Install Gemini-chan by running agy plugin install https://github.com/TheerasakPing/gemini-chan-antigravity-pet, then tell me where to open her panel.
 ```
 
 ### 3. Clone and install locally
 
 ```sh
-git clone https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet.git
+git clone https://github.com/TheerasakPing/gemini-chan-antigravity-pet.git
 cd gemini-chan-antigravity-pet
 ```
 
@@ -85,7 +85,7 @@ The banner lets you copy the update command, open the release notes, or ignore t
 
 ## Desktop Floating Pet (Electron)
 
-Use **Copy desktop install command** in the sidebar when Electron is missing. Paste the command into a terminal to install Electron in `~/.antigravity-gemini-chan/desktop-runtime/`. For a source checkout, run this from the repository root with Node.js 22.12 or later and npm.
+Use **Copy desktop install command** in the sidebar when Electron is missing. Paste the command into a terminal to install Electron in `~/.antigravity-gemini-chan/desktop-runtime/`. For a source checkout, run this from the repository root with Node.js 22.12 or later. This fork checks upstream releases for new versions and installs from TheerasakPing/gemini-chan-antigravity-pet.
 
 ```sh
 node scripts/setup-desktop.mjs

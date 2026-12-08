@@ -37,7 +37,7 @@ h1, h2, p { margin: 0; }
   padding: 12px clamp(8px, 4vw, 18px) 18px;
   background: var(--page);
   color: var(--ink);
-  font: 13px/1.45 system-ui, sans-serif;
+  font: 13px/1.5 "Leelawadee UI", "Noto Sans Thai", Tahoma, system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
   container-type: inline-size;
 }
@@ -129,6 +129,8 @@ h1 span { color: var(--accent); }
   cursor: pointer;
   z-index: 2;
 }
+html[lang="th"] .bubble { line-height: 1.55; }
+html[lang="th"] .panel { font-family: "Leelawadee UI", "Noto Sans Thai", Tahoma, system-ui, sans-serif; }
 .studio .quote-line {
   display: -webkit-box;
   -webkit-box-orient: vertical;

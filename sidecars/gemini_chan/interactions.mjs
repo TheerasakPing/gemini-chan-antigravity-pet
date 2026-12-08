@@ -1,3 +1,4 @@
+import { thaiWorkPokes, thaiToyReplies } from './i18n-th.mjs';
 import { isWorkPhase } from '../../scripts/pose-scheduler.mjs';
 import { oneShotMs } from './idle.mjs';
 
@@ -38,6 +39,7 @@ const localizedWork = {
     wrench: '等等，螺丝还差半圈！', sweat: '一件一件来嘛～',
     holo_desk: '等等，爪子还在键盘上！', holo_panels: '等等，我在排面板呢！'
   },
+  th: thaiWorkPokes,
   ja: {
     coding: 'コーディング中だよ、つつかないで〜。', thinking: 'しーっ、考え中なの。',
     searching: '手がかり見つけた！ ちょっと待ってね。', reading: '読んでるところだから、ちょっと待って〜。',
@@ -49,7 +51,8 @@ const localizedWork = {
 const toyReplies = {
   en: { feather: 'Ooh! Catch it!', yarn: 'Nya~!' },
   zh: { feather: '哇，抓到了！', yarn: '喵！毛线球别跑～' },
-  ja: { feather: 'やった、キャッチ！', yarn: 'にゃっ、毛糸玉まて〜！' }
+  ja: { feather: 'やった、キャッチ！', yarn: 'にゃっ、毛糸玉まて〜！' },
+  th: thaiToyReplies
 };
 
 export function isWorking(state) {

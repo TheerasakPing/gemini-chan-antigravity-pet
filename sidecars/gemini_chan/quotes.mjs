@@ -60,6 +60,7 @@ export function mergeLocalizedQuotes(actionIds, builtIn, localized, custom) {
   return {
     en: mergeQuotes(actionIds, builtIn, custom),
     zh: mergeQuotes(actionIds, localized.zh, custom?.languages?.zh),
-    ja: mergeQuotes(actionIds, localized.ja, custom?.languages?.ja)
+    ja: mergeQuotes(actionIds, localized.ja, custom?.languages?.ja),
+    th: mergeQuotes(actionIds, localized.th ?? builtIn, custom?.languages?.th)
   };
 }

@@ -3,13 +3,13 @@
   "name": "gemini-chan",
   "displayName": "Gemini-chan",
   "version": "1.0.4",
-  "description": "An interactive 2D anime Gemini-chan companion for Antigravity — native sidebar and floating desktop pet with 29 WebM animations, live Model Quota & Context (CTX) dual rings (including rings-only mode), EN/中文/日本語 support, gentle wind-chime SFX, and playful toys.",
+  "description": "An interactive Gemini-chan companion for Antigravity with 29 animations, native sidebar, floating desktop pet, Model Quota and Context rings, and support for English, Chinese, Japanese, and Thai.",
   "logo": "assets/logo.png",
   "author": {
     "name": "OrangeOrcaDraws",
     "url": "https://x.com/OrangeOrcaDraws"
   },
-  "repository": "https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet",
+  "repository": "https://github.com/TheerasakPing/gemini-chan-antigravity-pet",
   "suggestedPrompts": [
     "How do I open the Gemini-chan sidebar and floating desktop pet?",
     "How do I switch Gemini-chan to rings-only mode or change the language?",

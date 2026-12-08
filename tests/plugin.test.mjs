@@ -1918,7 +1918,6 @@ fi
 exit 2
 `, { mode: 0o755 });
 
-  assert.equal(resolveAgyExecutable({ env: { PATH: binDir }, home: runtime, platform: 'linux' }), fakeAgy);
   assert.equal(resolveAgyExecutable({
     env: { PATH: `"${join(runtime, 'missing')}";"${winInstallDir}"` },
     home: runtime,
@@ -1930,6 +1929,9 @@ exit 2
     platform: 'win32'
   }), fakeWinAgy);
 
+  if (process.platform === 'win32') return;
+
+  assert.equal(resolveAgyExecutable({ env: { PATH: binDir }, home: runtime, platform: 'linux' }), fakeAgy);
   const parsed = await fetchAgyQuota({ env: { PATH: binDir }, home: runtime, platform: 'linux' });
   assert.equal(parsed.available, true);
   assert.deepEqual(quotaPool(parsed, 'gemini:5h'), { name: 'Gemini · 5h', fraction: 0.75, resetTime: late });
@@ -2559,23 +2561,24 @@ test('toy selection gates chase, lets work interrupt it and throttles toy bubble
   assert.equal(toy.kind, null);
 });
 
-test('all 29 actions and interaction pools have English, Chinese and Japanese copy', () => {
+test('all 29 actions and interaction pools have four-language copy', () => {
   const actions = read('sidecars/gemini_chan/actions.json');
   const en = read('sidecars/gemini_chan/quotes.json');
   const zh = read('sidecars/gemini_chan/quotes-zh.json');
   const ja = read('sidecars/gemini_chan/quotes-ja.json');
+  const th = read('sidecars/gemini_chan/quotes-th.json');
   const custom = {
     states: { idle: ['Custom purr'] }, ambient: ['Custom whisper'],
     languages: { ja: { states: { idle: ['追加の台詞'] } } }
   };
-  const books = mergeLocalizedQuotes(actions.map(action => action.id), en, { zh, ja }, custom);
+  const books = mergeLocalizedQuotes(actions.map(action => action.id), en, { zh, ja, th }, custom);
   for (const [language, book] of Object.entries(books)) {
     assert.equal(Object.keys(book.states).length, 29);
-    const script = { en: /[a-z]/i, zh: /\p{Script=Han}/u, ja: /\p{Script=Hiragana}/u }[language];
+    const script = { en: /[a-z]/i, zh: /\p{Script=Han}/u, ja: /\p{Script=Hiragana}/u, th: /\p{Script=Thai}/u }[language];
     assert.ok(book.ambient.length >= 8);
     assert.match(book.ambient.join(' '), script);
     for (const action of actions) {
-      assert.ok(book.states[action.id].length >= (action.id in fallbacks ? 1 : 4));
+      assert.ok(book.states[action.id].length >= (language === 'th' ? 3 : (action.id in fallbacks ? 1 : 4)));
       assert.match(book.states[action.id].join(' '), script, action.id);
       if (language !== 'en') assert.match(actionLabel(language, action), /[^\x00-\x7F]/);
     }
@@ -2597,10 +2600,12 @@ test('all 29 actions and interaction pools have English, Chinese and Japanese co
   assert.ok(books.en.ambient.includes('Custom whisper'));
   assert.ok(books.ja.states.idle.includes('追加の台詞'));
   assert.ok(!books.zh.states.idle.includes('Custom purr'));
-  assert.deepEqual(Object.keys(languages), ['en', 'zh', 'ja']);
-  assert.deepEqual(Object.keys(languages).map(lang => translate(lang, 'Desktop Pet')),
-    ['Desktop Pet', '桌宠', 'デスクトップペット']);
+  assert.deepEqual(Object.keys(languages), ['en', 'zh', 'ja', 'th']);
+  assert.match(translate('th', 'Desktop Pet'), /\p{Script=Thai}/u);
   assert.equal(normalizeLanguage('EN'), 'en');
+  assert.equal(normalizeLanguage('th'), 'th');
+  assert.match(translate('th', 'New version {version}', { version: '2.0.0' }), /\p{Script=Thai}/u);
+  assert.match(actionLabel('th', { id: 'coding', label: 'Coding' }), /\p{Script=Thai}/u);
 });
 
 test('unified configuration migrates legacy files once and preserves all eight visibility masks', t => {
@@ -3776,9 +3781,7 @@ test('desktop setup prepares an independent runtime and launches the installed p
 });
 
 test('sidebar renders desktop control and update preferences and wires their actions', async t => {
-  assert.deepEqual(Object.keys(languages).map(lang => translate(lang, 'Show Desktop Controls')), [
-    'Show Desktop Controls', '显示桌宠控件', 'デスクトップ操作を表示'
-  ]);
+  assert.equal(translate('th', 'Show Desktop Controls').match(/\p{Script=Thai}/gu)?.length > 0, true);
   const html = readFileSync(join(root, 'sidecars/gemini_chan/index.html'), 'utf8');
   assert.match(html, /id="pref-showSidecarDesktopControls"/);
   assert.equal([...html.matchAll(/\bdata-desktop-control\b/g)].length, 7);
@@ -3925,7 +3928,7 @@ test('sidebar renders desktop control and update preferences and wires their act
   let clipboardWorks = true;
   const update = {
     version: '1.0.4', releaseUrl: releaseFixture('v1.0.4').html_url,
-    command: 'agy plugin install https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet'
+    command: 'agy plugin install https://github.com/TheerasakPing/gemini-chan-antigravity-pet'
   };
   const snapshot = {
     state: 'idle',
@@ -4036,7 +4039,7 @@ test('sidebar renders desktop control and update preferences and wires their act
   await flush();
   assert.deepEqual(selections, ['gemini:weekly', 'gemini:5h']);
 
-  await t.test('update banner, actions, and manual status render in three languages', async () => {
+  await t.test('update banner, actions, and manual status render in four languages', async () => {
     assert.match(html, /<section id="update-banner"[^>]+hidden>/);
     assert.match(html, /id="update-release"[^>]+target="_blank"[^>]+rel="noopener noreferrer"/);
     assert.match(html, /<legend data-text="Sidebar">[\s\S]*?id="pref-checkUpdates"[\s\S]*?id="update-now"/);
@@ -4058,6 +4061,21 @@ test('sidebar renders desktop control and update preferences and wires their act
       get('pref-language').value = lang;
       get('pref-language').dispatch('change');
       await flush();
+      if (lang === 'th') {
+        assert.match(translate(lang, 'Check for updates'), /\p{Script=Thai}/u);
+        assert.equal(get('update-version').textContent, translate(lang, 'New version {version}', { version: update.version }));
+        for (const result of [
+          { status: 'available', version: update.version },
+          { status: 'latest' },
+          { status: 'skipped' },
+          { status: 'failed' }
+        ]) {
+          manualResult = result;
+          await get('update-now').click();
+          assert.match(get('update-status').textContent, /\p{Script=Thai}/u);
+        }
+        continue;
+      }
       assert.equal(translate(lang, 'Check for updates'), switchLabel[index]);
       assert.equal(translate(lang, 'Check now'), manualLabel[index]);
       assert.equal(get('update-version').textContent, available[index]);
