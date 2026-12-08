@@ -12,7 +12,7 @@ Never push to upstream and never open pull requests against upstream.
 
 ## Automatic synchronization
 
-`.github/workflows/sync-upstream.yml` runs every day at 03:17 UTC and can also be started manually from the Actions tab.
+`.github/workflows/sync-upstream.yml` runs every hour at minute 17 UTC and can also be started manually from the Actions tab.
 
 The workflow:
 1. Fetches upstream `main`.
