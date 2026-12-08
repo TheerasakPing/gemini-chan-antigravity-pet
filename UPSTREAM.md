@@ -1,50 +1,54 @@
 # Upstream strategy
 
-This repository is a Thai-localized fork of
+This repository is our independently maintained fork of
 [OrangeOrcaDraws/gemini-chan-antigravity-pet](https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet).
 
 ## Remotes
 
-- `origin`: `TheerasakPing/gemini-chan-antigravity-pet` — our fork and installation source.
-- `upstream`: `OrangeOrcaDraws/gemini-chan-antigravity-pet` — source project.
+- origin: https://github.com/TheerasakPing/gemini-chan-antigravity-pet — our fork and release/install source.
+- upstream: https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet — source project.
 
 Never push to upstream and never open pull requests against upstream.
 
 ## Automatic synchronization
 
-`.github/workflows/sync-upstream.yml` runs every hour at minute 17 UTC and can also be started manually from the Actions tab.
+GitHub Actions workflow .github/workflows/sync-upstream.yml runs every 6 hours and can also be started manually from Actions.
 
-The workflow:
-1. Fetches upstream `main`.
-2. Merges upstream into our fork's `main` without force-pushing.
-3. Pushes the merge only when Git can apply it cleanly.
-4. If conflicts occur, aborts the merge without changing `main` and opens one issue in this fork listing the conflicting paths.
+1. Fetch upstream main and our fork main.
+2. Create/update the dedicated automation/upstream-sync integration branch from our main.
+3. Merge upstream changes into that branch; do not write directly to main.
+4. Preserve our package.json and plugin.json product version values.
+5. Run the repository test suite.
+6. Push the integration branch and create/update one review PR targeting our main.
+7. Require human review and an explicit merge. The workflow never merges into main automatically.
 
-Enable GitHub Actions for this fork after creation. The workflow requires the repository Actions setting to allow GitHub Actions and the default `GITHUB_TOKEN` to have read/write access to contents and issues.
+If Git reports conflicts, the workflow aborts the merge, leaves main untouched, and opens one issue listing the conflicting paths. Resolve conflicts on a separate branch, retain our Thai localization and account-isolated quota behavior, then rerun the workflow.
 
-## Localization files to protect during sync
+Enable GitHub Actions for this fork. The repository Actions setting and default GITHUB_TOKEN must allow read/write access to contents, pull requests, and issues. No PAT or upstream write permission is needed.
 
-- `sidecars/gemini_chan/i18n-th.mjs`
-- `sidecars/gemini_chan/quotes-th.json`
-- `sidecars/gemini_chan/interactions.mjs`
-- `sidecars/gemini_chan/i18n.mjs`
-- `sidecars/gemini_chan/quotes.mjs`
-- `desktop/adapters/antigravity.mjs`
-- Thai UI font and layout rules in the relevant CSS files.
+## Fork-owned behavior to verify in every sync
 
-When upstream changes overlap these files, resolve conflicts by preserving upstream behavior and reapplying the Thai locale as a separate additive layer. Do not blindly accept either side.
+- Google Account fingerprinting and account-switch cache invalidation.
+- Discarding in-flight quota responses after an account switch.
+- Five-minute quota refresh and account detection cadence.
+- Thai localization, translations, and UI behavior.
+- Our README files, installer source, and release/version identity.
 
-## Update source
+Upstream changes should be integrated without blindly accepting either side of a conflict. Keep upstream functionality while reapplying fork-specific behavior as an additive layer.
 
-The in-app update checker reads the upstream project's stable GitHub Releases to detect new upstream versions. Installation commands and source checkout updates target this fork, not the upstream repository. Upstream source changes reach the fork through the scheduled sync workflow.
+## Version policy
+
+package.json and plugin.json retain the version numbers from our fork's main branch during automated sync. Upstream version bumps do not silently change our product version. Bump our version deliberately when preparing our own release.
 
 ## Manual sync
 
-```powershell
-git fetch upstream
-git checkout main
-git merge upstream/main
-git push origin main
-```
+Run the Sync upstream workflow from GitHub Actions. For a local review, use:
 
-If a conflict occurs, resolve it on a separate branch and run tests before merging into `main`.
+~~~sh
+git fetch upstream main
+git checkout -b review/upstream-sync origin/main
+git merge --no-ff upstream/main
+npm test
+~~~
+
+Push only to our fork and open a PR to our main after reviewing the diff. Never force-push main.

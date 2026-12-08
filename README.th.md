@@ -43,9 +43,9 @@ node --test tests/plugin.test.mjs
 
 ## การอัปเดตจากต้นฉบับ
 
-Fork นี้ตั้งค่า `upstream` เป็น Repository ต้นฉบับ และใช้ GitHub Actions ซิงก์ `upstream/main` เข้ามาทุกวัน หากไม่มี Conflict จะ Merge และ Push เข้า Fork ให้อัตโนมัติ หากมี Conflict จะไม่เขียนทับไฟล์ แต่เปิด Issue ใน Fork เพื่อให้ตรวจสอบ
+Fork นี้ใช้ GitHub Actions ตรวจสอบ Upstream ทุก 6 ชั่วโมง และสร้าง Pull Request ใน Fork ของเราเพื่อให้ตรวจสอบก่อนรวมเข้า main โดยอัตโนมัติจะไม่เขียนทับ main และไม่ Merge เอง ระบบคงเลขเวอร์ชันผลิตภัณฑ์ของเราไว้ ทดสอบชุดทดสอบก่อนเปิด PR และหากพบ Conflict จะหยุดการซิงก์พร้อมเปิด Issue ให้ตรวจสอบ
 
-ดูรายละเอียดใน [UPSTREAM.md](UPSTREAM.md)
+ดูนโยบายและวิธีทำงานได้ที่ [UPSTREAM.md](UPSTREAM.md)
 
 ## เครดิตและ License
 

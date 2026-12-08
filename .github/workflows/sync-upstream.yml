@@ -1,12 +1,13 @@
-name: Sync upstream
+name: Sync upstream into our fork
 
 on:
   schedule:
-    - cron: "17 * * * *"
+    - cron: "23 */6 * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
+  pull-requests: write
   issues: write
 
 concurrency:
@@ -17,51 +18,107 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out fork main
+      - name: Check out our fork
         uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
-          persist-credentials: true
 
-      - name: Configure Git identity
+      - name: Configure Git
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Fetch upstream
+      - name: Fetch upstream and fork
         run: |
           git remote add upstream https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet.git
           git fetch upstream main --no-tags
           git fetch origin main
+          git fetch origin automation/upstream-sync:refs/remotes/origin/automation/upstream-sync || true
 
-      - name: Merge upstream without overwriting fork changes
-        id: merge
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
+      - name: Prepare integration branch
+        id: prepare
         shell: bash
         run: |
-          git checkout main
+          set -euo pipefail
+          git checkout -B automation/upstream-sync origin/main
           if git merge-base --is-ancestor upstream/main HEAD; then
-            echo "up_to_date=true" >> "$GITHUB_OUTPUT"
-            echo "Fork already contains upstream main."
+            echo "needed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          if git merge --no-edit upstream/main; then
-            git push origin HEAD:main
-            echo "synced=true" >> "$GITHUB_OUTPUT"
+          # Preserve our fork's product version while importing upstream code.
+          OUR_VERSION="$(git show origin/main:plugin.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')"
+          OUR_REPOSITORY="$(git show origin/main:plugin.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).repository))')"
+
+          if ! git merge --no-edit --no-ff upstream/main; then
+            conflicts="$(git diff --name-only --diff-filter=U || true)"
+            git merge --abort
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Upstream sync needs manual conflict resolution"
+              echo
+              echo "No changes were pushed or merged into main."
+              echo
+              echo "Conflicting paths:"
+              echo '~~~'
+              echo "$conflicts"
+              echo '~~~'
+            } >> "$GITHUB_STEP_SUMMARY"
+            printf '%s\n' "$conflicts" > /tmp/upstream-conflicts.txt
             exit 0
           fi
 
-          conflicts="$(git diff --name-only --diff-filter=U || true)"
-          git merge --abort
-          echo "conflict=true" >> "$GITHUB_OUTPUT"
+          node --input-type=module - "$OUR_VERSION" "$OUR_REPOSITORY" <<'NODE'
+          import fs from 'node:fs';
+          const [version, repository] = process.argv.slice(2);
+          for (const file of ['package.json', 'plugin.json', 'desktop/package.json', 'desktop/package-lock.json']) {
+            const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+            data.version = version;
+            if (file === 'plugin.json') data.repository = repository;
+            if (file.endsWith('package-lock.json') && data.packages?.['']) data.packages[''].version = version;
+            fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
+          }
+          NODE
+          git add package.json plugin.json desktop/package.json desktop/package-lock.json
+          git commit --amend --no-edit
+          echo "needed=true" >> "$GITHUB_OUTPUT"
 
+      - name: Open conflict issue
+        if: steps.prepare.outputs.conflict == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
           title="Upstream sync conflict needs review"
-          if ! gh issue list --repo "$GITHUB_REPOSITORY" --state open --json title --jq '.[].title' | grep -Fqx "$title"; then
-            gh issue create --repo "$GITHUB_REPOSITORY" \
-              --title "$title" \
-              --body "$(printf 'The scheduled upstream merge could not be applied cleanly. No files were overwritten and main was not pushed.\n\nConflicting paths:\n%s\n\nResolve the conflict in a dedicated branch, preserve the Thai localization, then rerun this workflow.' "$conflicts")"
+          if ! gh issue list --state open --json title --jq '.[].title' | grep -Fqx "$title"; then
+            gh issue create --title "$title" --body "$(printf 'The scheduled upstream merge could not be applied cleanly. No files were overwritten and main was not changed.\n\nConflicting paths:\n%s\n\nResolve on a dedicated branch, retain our Thai localization and account-isolated quota changes, then rerun this workflow.' "$(cat /tmp/upstream-conflicts.txt)")"
+          fi
+
+      - name: Set up Node.js
+        if: steps.prepare.outputs.needed == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.12"
+
+      - name: Run tests
+        if: steps.prepare.outputs.needed == 'true'
+        run: npm test
+
+      - name: Push integration branch
+        if: steps.prepare.outputs.needed == 'true'
+        run: git push --force-with-lease origin HEAD:automation/upstream-sync
+
+      - name: Create or update review PR
+        if: steps.prepare.outputs.needed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          title="Upstream sync: review upstream changes"
+          body="Automated integration of upstream main into our fork.\n\n- Our fork remains the source of truth.\n- Fork package/plugin versions are preserved.\n- Tests must pass before review.\n- This workflow never merges into main automatically.\n\nPlease review localization, account switching, quota/cache behavior, and platform-specific changes."
+          number="$(gh pr list --head automation/upstream-sync --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --title "$title" --body "$body"
+          else
+            gh pr create --base main --head automation/upstream-sync --title "$title" --body "$body"
           fi

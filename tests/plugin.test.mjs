@@ -3825,7 +3825,7 @@ test('desktop setup prepares an independent runtime and launches the installed p
   const binaries = join(runtime, 'bin');
   const npmRecord = join(runtime, 'npm-record');
   mkdirSync(binaries);
-  writeFileSync(join(binaries, 'npm'), '#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" > "$GEMINI_CHAN_NPM_RECORD"\n', { mode: 0o755 });
+  writeFileSync(join(binaries, 'npm'), '#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" > "$GEMINI_CHAN_NPM_RECORD"\n/bin/mkdir -p \"$GEMINI_CHAN_DATA_DIR/desktop-runtime/node_modules/electron\"\nprintf \"// mocked electron installer\\n\" > \"$GEMINI_CHAN_DATA_DIR/desktop-runtime/node_modules/electron/install.js\"\n', { mode: 0o755 });
   const setup = spawnSync(process.execPath, [join(root, 'scripts/setup-desktop.mjs')], {
     env: { ...process.env, PATH: binaries, GEMINI_CHAN_NPM_RECORD: npmRecord, GEMINI_CHAN_DATA_DIR: runtime },
     encoding: 'utf8', timeout: 5000
