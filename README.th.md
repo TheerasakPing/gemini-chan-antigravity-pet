@@ -43,7 +43,7 @@ node --test tests/plugin.test.mjs
 
 ## การอัปเดตจากต้นฉบับ
 
-Fork นี้ใช้ GitHub Actions ตรวจสอบ Upstream ทุก 6 ชั่วโมง และสร้าง Pull Request ใน Fork ของเราเพื่อให้ตรวจสอบก่อนรวมเข้า main โดยอัตโนมัติจะไม่เขียนทับ main และไม่ Merge เอง ระบบคงเลขเวอร์ชันผลิตภัณฑ์ของเราไว้ ทดสอบชุดทดสอบก่อนเปิด PR และหากพบ Conflict จะหยุดการซิงก์พร้อมเปิด Issue ให้ตรวจสอบ
+Fork นี้ใช้ GitHub Actions ตรวจสอบ Upstream ทุก 6 ชั่วโมง และสร้าง Pull Request ใน Fork ของเราเพื่อให้ตรวจสอบก่อนรวมเข้า main โดยอัตโนมัติจะไม่เขียนทับ main และไม่ Merge เอง ระบบคงเลขเวอร์ชันผลิตภัณฑ์ของเราไว้ ทดสอบชุดทดสอบก่อนเปิด PR และหากพบ Conflict จะหยุดการซิงก์และแจ้งรายการไฟล์ใน Actions Summary (พร้อมเปิด Issue หาก Repository เปิดใช้ Issues)
 
 ดูนโยบายและวิธีทำงานได้ที่ [UPSTREAM.md](UPSTREAM.md)
 

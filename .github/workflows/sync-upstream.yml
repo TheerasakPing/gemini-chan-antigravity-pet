@@ -86,15 +86,21 @@ jobs:
           git commit --amend --no-edit
           echo "needed=true" >> "$GITHUB_OUTPUT"
 
-      - name: Open conflict issue
+      - name: Report upstream conflicts
         if: steps.prepare.outputs.conflict == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
         run: |
           title="Upstream sync conflict needs review"
-          if ! gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --jq '.[].title' | grep -Fqx "$title"; then
-            body="$(printf 'The scheduled upstream merge could not be applied cleanly. No files were overwritten and main was not changed.\n\nConflicting paths:\n%s\n\nResolve on a dedicated branch, retain our Thai localization and account-isolated quota changes, then rerun this workflow.' "$(cat /tmp/upstream-conflicts.txt)")"
-            gh api --method POST "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -f body="$body"
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq '.has_issues')" = "true" ]; then
+            if ! gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --jq '.[].title' | grep -Fqx "$title"; then
+              body="$(printf 'The scheduled upstream merge could not be applied cleanly. No files were overwritten and main was not changed.\n\nConflicting paths:\n%s\n\nResolve on a dedicated branch, retain our Thai localization and account-isolated quota changes, then rerun this workflow.' "$(cat /tmp/upstream-conflicts.txt)")"
+              gh api --method POST "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -f body="$body"
+            fi
+          else
+            echo "Repository Issues are disabled. Review the conflicting paths in this run's summary; main was not changed." >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=Upstream sync needs review::Merge conflicts detected. See the Actions run summary; main was not changed."
           fi
 
       - name: Set up Node.js

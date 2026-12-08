@@ -22,7 +22,7 @@ GitHub Actions workflow .github/workflows/sync-upstream.yml runs every 6 hours a
 6. Push the integration branch and create/update one review PR targeting our main.
 7. Require human review and an explicit merge. The workflow never merges into main automatically.
 
-If Git reports conflicts, the workflow aborts the merge, leaves main untouched, and opens one issue listing the conflicting paths. Resolve conflicts on a separate branch, retain our Thai localization and account-isolated quota behavior, then rerun the workflow.
+If Git reports conflicts, the workflow aborts the merge and leaves main untouched. It opens one issue listing the conflicting paths when Issues are enabled; otherwise it records the paths in the Actions run summary and emits a warning. Resolve conflicts on a separate branch, retain our Thai localization and account-isolated quota behavior, then rerun the workflow.
 
 Enable GitHub Actions for this fork. The repository Actions setting and default GITHUB_TOKEN must allow read/write access to contents, pull requests, and issues. No PAT or upstream write permission is needed.
 
