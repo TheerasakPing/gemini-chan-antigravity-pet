@@ -92,8 +92,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           title="Upstream sync conflict needs review"
-          if ! gh issue list --state open --json title --jq '.[].title' | grep -Fqx "$title"; then
-            gh issue create --title "$title" --body "$(printf 'The scheduled upstream merge could not be applied cleanly. No files were overwritten and main was not changed.\n\nConflicting paths:\n%s\n\nResolve on a dedicated branch, retain our Thai localization and account-isolated quota changes, then rerun this workflow.' "$(cat /tmp/upstream-conflicts.txt)")"
+          if ! gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --jq '.[].title' | grep -Fqx "$title"; then
+            body="$(printf 'The scheduled upstream merge could not be applied cleanly. No files were overwritten and main was not changed.\n\nConflicting paths:\n%s\n\nResolve on a dedicated branch, retain our Thai localization and account-isolated quota changes, then rerun this workflow.' "$(cat /tmp/upstream-conflicts.txt)")"
+            gh api --method POST "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -f body="$body"
           fi
 
       - name: Set up Node.js
