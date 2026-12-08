@@ -1,6 +1,8 @@
 name: Sync upstream into our fork
 
 on:
+  push:
+    branches: [main]
   schedule:
     - cron: "23 */6 * * *"
   workflow_dispatch:
