@@ -1,3 +1,4 @@
+import { createLruCache } from '../scripts/lru-cache.mjs';
 import { contextReadouts, contextTokenCount, renderContextBreakdown } from '../scripts/context-display.mjs';
 import { bindRingPopover, contextRingReadout } from './ring-popover.mjs';
 import { actionPlaybackRate, createVideoSlots } from './action-playback.mjs';
@@ -7,7 +8,7 @@ import { characterHitRegions, ringRadius, ringReportPlacement } from './layout.m
 import { bubbleRemaining, createQuoteThrottle } from './quote-throttle.mjs';
 import { contextTooltip, quotaName, t } from '../sidecars/gemini_chan/i18n.mjs';
 import { createSoundPlayer } from '../sidecars/gemini_chan/sfx.mjs';
-import { formatPercent } from '../sidecars/gemini_chan/quota-format.mjs';
+import { formatCountdown, formatPercent, quotaMeterCopy, renderQuotaMeter, weeklyQuotaMeter } from '../sidecars/gemini_chan/quota-format.mjs';
 
 const api = window.pet;
 const character = document.getElementById('character');
@@ -17,6 +18,7 @@ const video = createVideoSlots([...frames.querySelectorAll('video')], {
   showFallback(action, token) {
     loadFrames(action, token);
     frameFallback.hidden = false;
+    ensureTick();
     queueMicrotask(measureHitRegions);
   },
   hideFallback() {
@@ -40,6 +42,9 @@ const contextReportBuckets = document.getElementById('context-report-buckets');
 const contextReportEfficiency = document.getElementById('context-report-efficiency');
 const quotaRing = document.getElementById('quota-ring');
 const quotaProgress = quotaRing.querySelector('.quota-progress');
+const quotaRingArcs = quotaRing.querySelector('.quota-ring-arcs');
+const quotaRingCuts = quotaRing.querySelector('.quota-ring-cuts');
+const quotaRingGuide = quotaRing.querySelector('.quota-ring-guide');
 const quotaValue = quotaRing.querySelector('.quota-value');
 const quotaLabel = quotaRing.querySelector('.quota-label');
 const contextRing = document.getElementById('context-ring');
@@ -61,13 +66,19 @@ const motion = {
   removeEventListener: (...args) => reducedMotionQuery.removeEventListener(...args)
 };
 const playToy = createToyRenderer(toy, character, motion, api.toyNear);
-const images = new Map();
+const images = createLruCache(12, image => {
+  image.onload = image.onerror = null;
+  image.removeAttribute('src');
+});
+let refreshSkin = false;
 const quotes = createQuoteThrottle(showQuote);
 let quoteSeen = 0;
 let state;
 let role;
 let ringCenter;
 let reportContent;
+let quotaReportMeters = [];
+let quotaRingSegments;
 let activeQuote;
 const rings = { quota: quotaRing, context: contextRing };
 const hitShapes = new Map([
@@ -84,6 +95,7 @@ let lastToyMeasure = 0;
 let hideTimer;
 let quoteAnimation;
 let animation;
+let lastTransform = '';
 let drawFrame;
 let frameCount;
 let frameMs;
@@ -132,10 +144,31 @@ function renderQuotaRing(visible, fraction, name) {
   quotaProgress.toggleAttribute('hidden', !available || fraction === 0);
   quotaProgress.setAttribute('stroke-dasharray', `${(fraction ?? 0) * 100} 100`);
   quotaRing.toggleAttribute('data-low', available && fraction < 0.25);
+  const meter = weeklyQuotaMeter({ id: state.quotaSelection, resetTime: state.quotaResetTime, fraction }, state);
+  const { segments, expected } = meter;
+  if (quotaRingSegments !== segments) {
+    quotaRingSegments = segments;
+    if (segments >= 2) {
+      const cuts = Array.from({ length: segments }, (_, index) => {
+        const angle = index * 2 * Math.PI / segments;
+        const point = radius => `${20 + radius * Math.sin(angle)} ${20 - radius * Math.cos(angle)}`;
+        return `M${point(14)} L${point(19)}`;
+      });
+      quotaRingCuts.setAttribute('d', cuts.join(' '));
+      quotaRingCuts.setAttribute('stroke-width', segments <= 10 ? '1.35' : '.75');
+      quotaRingArcs.setAttribute('mask', 'url(#quota-ring-mask)');
+    } else {
+      quotaRingArcs.removeAttribute('mask');
+    }
+  }
+  const showGuide = segments >= 2 && expected > 0 && expected < 1;
+  quotaRingGuide.toggleAttribute('hidden', !showGuide);
+  if (showGuide) quotaRingGuide.setAttribute('transform', `rotate(${expected * 360} 20 20)`);
   const description = `${quotaLabel.textContent} · ${available
     ? label('{percent} remaining', { percent }) : label('Quota unavailable')}`;
-  quotaRing.title = description;
-  quotaRing.setAttribute('aria-label', description + ' · ' + label('Show model quotas'));
+  const { guide } = quotaMeterCopy(meter, state.language);
+  quotaRing.title = [description, guide].filter(Boolean).join(' · ');
+  quotaRing.setAttribute('aria-label', quotaRing.title + ' · ' + label('Show model quotas'));
 }
 
 function renderContextRing(visible, context, mode) {
@@ -159,6 +192,23 @@ function renderContextRing(visible, context, mode) {
     if (known) renderContextBreakdown(document, contextTipBar, contextTipBuckets, context, label);
     contextRing.setAttribute('aria-label', contextTooltip(state.language, context) + ' · ' + label('Toggle context details'));
   }
+}
+
+function frameImage(url, fallback) {
+  const cached = images.get(url);
+  if (cached) return cached;
+
+  const image = new Image();
+  image.alt = '';
+  image.draggable = false;
+  image.classList.add('current');
+  image.onload = () => { if (image.isConnected) measureHitRegions(); };
+  image.onerror = () => {
+    if (fallback && image.src !== fallback) image.src = fallback;
+    else image.removeAttribute('src');
+  };
+  if (url) image.src = url;
+  return images.set(url, image);
 }
 
 function loadFrames(action, token) {
@@ -186,15 +236,11 @@ function loadFrames(action, token) {
     frameMs = 1000 / fps;
     frameFallback.replaceChildren(atlas);
   } else {
-    const sequence = urls.map(url => images.get(url));
-    for (const image of sequence) image.classList.remove('current');
-    drawFrame = index => {
-      sequence[currentFrame].classList.remove('current');
-      sequence[index].classList.add('current');
-    };
+    const fallback = state.fallbackFrame;
+    const sequence = urls.length ? urls : [fallback];
+    drawFrame = index => frameFallback.replaceChildren(frameImage(sequence[index], fallback));
     frameCount = sequence.length;
-    frameMs = duration;
-    frameFallback.replaceChildren(...sequence);
+    frameMs = duration || 450;
   }
   frameMs /= actionPlaybackRate(action);
   drawFrame(0);
@@ -202,10 +248,23 @@ function loadFrames(action, token) {
 
 function kick(impulse) {
   if (!motion.matches && !document.hidden) stretchVelocity = clamp(stretchVelocity + impulse, 3);
+  ensureTick();
+}
+
+function needsAnimation() {
+  return Boolean(state?.showPet && !document.hidden && !motion.matches &&
+    (drawFrame || state.toy || press || landing || Math.abs(lift) > 0.01 || Math.abs(fallVelocity) > 0.01 ||
+     Math.abs(stretch) > 0.0005 || Math.abs(stretchVelocity) > 0.0005 ||
+     Math.abs(tilt) > 0.0005 || Math.abs(tiltVelocity) > 0.0005));
+}
+
+function ensureTick() {
+  if (animation === undefined && needsAnimation()) animation = requestAnimationFrame(tick);
 }
 
 function tick(now) {
-  animation = requestAnimationFrame(tick);
+  // Keep the request ID until this callback finishes. Landing can call
+  // kick() here, and its ensureTick() must see the active request.
   if (drawFrame) {
     frameElapsed += now - (frameStart ?? now);
     frameStart = now;
@@ -259,19 +318,30 @@ function tick(now) {
   }
   const scaleY = 1 + (video.hasVideo ? 0 : 0.013 * Math.sin(breathPhase)) + stretch;
   const degrees = clamp(tilt, 10);
-  frames.style.transform = `translateY(${-lift}px) rotate(${degrees}deg) scale(${1 / scaleY}, ${scaleY})`;
+  const transform = `translateY(${-lift}px) rotate(${degrees}deg) scale(${1 / scaleY}, ${scaleY})`;
+  if (transform !== lastTransform) {
+    frames.style.transform = transform;
+    lastTransform = transform;
+  }
+  animation = undefined;
+  ensureTick();
+  if (animation === undefined) lastTick = undefined;
 }
 
 function syncAnimation() {
-  cancelAnimationFrame(animation);
-  video.sync(Boolean(state?.showPet && !document.hidden), !motion.matches);
+  if (animation !== undefined) cancelAnimationFrame(animation);
+  animation = undefined;
   lastTick = frameStart = undefined;
+  video.sync(Boolean(state?.showPet && !document.hidden), !motion.matches);
   if (state?.showPet && !document.hidden && !motion.matches) {
-    animation = requestAnimationFrame(tick);
+    ensureTick();
   } else {
     stretch = stretchVelocity = tilt = tiltVelocity = breathPhase = lift = fallVelocity = 0;
     landing = false;
-    frames.style.removeProperty('transform');
+    if (lastTransform) {
+      frames.style.removeProperty('transform');
+      lastTransform = '';
+    }
     if (motion.matches && drawFrame && !frameOneShot) {
       frameElapsed = 0;
       drawFrame(0);
@@ -301,6 +371,15 @@ function positionRing(center) {
   measureHitRegions();
 }
 
+function updateQuotaReportMeters() {
+  const now = Date.now();
+  for (const [pool, node] of quotaReportMeters) {
+    const meter = weeklyQuotaMeter(pool, state, now);
+    renderQuotaMeter(node, pool.fraction, meter, quotaMeterCopy(meter, state.language),
+      formatCountdown(pool.resetTime, now, state.language));
+  }
+}
+
 function renderReport(kind) {
   const reportWasHidden = report.hidden;
   if (kind && reportWasHidden) api.openReport();
@@ -325,18 +404,27 @@ function renderReport(kind) {
       ].join(' · ');
     }
   } else if (kind === 'quota') {
-    const lines = state.quotaRows?.flatMap(([name, percentage]) => [quotaName(state.language, name), percentage]);
-    const key = JSON.stringify([kind, state.language, lines]);
+    const rows = state.quotaRows ?? [];
+    const key = JSON.stringify([kind, state.language, rows]);
     if (key !== reportContent) {
       reportContent = key;
       reportTitle.textContent = label('Model Quotas');
-      const cells = (lines?.length ? lines : [label('Quota unavailable')]).map(value => {
-        const cell = document.createElement('span');
-        cell.textContent = value;
-        return cell;
+      quotaReportMeters = [];
+      const cards = rows.map(pool => {
+        const meter = document.getElementById('quota-report-meter').content.firstElementChild.cloneNode(true);
+        meter.querySelector('.quota-report-name').textContent = quotaName(state.language, pool.name);
+        meter.querySelector('.quota-report-value').textContent = pool.percentage;
+        quotaReportMeters.push([pool, meter]);
+        return meter;
       });
-      quotaReportRows.replaceChildren(...cells);
+      if (!cards.length) {
+        const unavailable = document.createElement('span');
+        unavailable.textContent = label('Quota unavailable');
+        cards.push(unavailable);
+      }
+      quotaReportRows.replaceChildren(...cards);
     }
+    updateQuotaReportMeters();
     if (reportWasHidden || !wasQuota) api.reportQuota();
   }
   positionReport();
@@ -473,10 +561,17 @@ function render(next) {
     toy.setAttribute('aria-label', label('Play with toy'));
     bubble.title = label('Pop speech bubble');
   }
+  if (previous && previous.activeSkinId !== next.activeSkinId) {
+    images.clear();
+    refreshSkin = true;
+  }
   const actionChanged = previous?.action.id !== next.action.id || previous.playbackToken !== next.playbackToken;
   const patted = previous && previous.patCount !== next.patCount;
-  if (next.showPet && (actionChanged || visibilityChanged)) video.load(next.action, next.playbackToken);
-  if (visibilityChanged || motionChanged) syncAnimation();
+  if (next.showPet && (actionChanged || visibilityChanged || refreshSkin)) {
+    video.load(next.action, next.playbackToken, refreshSkin);
+    refreshSkin = false;
+  }
+  if (visibilityChanged || motionChanged || next.overlayRestored) syncAnimation();
   if (patted && next.showPet) {
     makeHearts();
     kick(-2.7);
@@ -504,6 +599,7 @@ function render(next) {
   if (previous && next.showCompactionOnPet && next.compaction && (next.compaction.id !== previous.compaction?.id ||
       next.compaction.count !== previous.compaction?.count)) showCompaction(next.compaction);
   measureHitRegions();
+  ensureTick();
 }
 
 // Chromium pointer screen coordinates are already global DIPs, irrespective
@@ -518,6 +614,7 @@ function bindDrag(element, kind) {
       startX: event.screenX, startY: event.screenY,
       lastMove: event.timeStamp, tilt: 0 };
     api.startDrag(screenPoint(event));
+    ensureTick();
   });
 }
 
@@ -556,6 +653,7 @@ document.addEventListener('pointerup', async event => {
     lift = 31;
     landing = true;
   } else if (!moved && short) api.headpat();
+  ensureTick();
 }, true);
 
 for (const event of ['pointercancel', 'lostpointercapture']) {
@@ -564,6 +662,7 @@ for (const event of ['pointercancel', 'lostpointercapture']) {
     landing = lift > 0;
     press = null;
     api.cancelDrag();
+    ensureTick();
   }, true);
 }
 
@@ -609,22 +708,20 @@ async function init() {
   api.onRingLayout(positionRing);
   api.onDismissReport(() => popover.close());
   document.body.style.setProperty('--sidebar-width', initial.sidebarWidth + 'px');
-  for (const action of initial.actions) {
-    for (const url of action.frames) {
-      if (images.has(url)) continue;
-      const image = new Image();
-      image.alt = '';
-      image.draggable = false;
-      image.src = url;
-      images.set(url, image);
-    }
-  }
   api.onUpdate(render);
   api.onQuote(offerQuote);
   api.onChime(sound.play);
   api.onCursor(playToy.movePointer);
   api.onMeasure(measureHitRegions);
   render(initial);
+  if (role === 'quota') setInterval(() => {
+    if (quotaRing.hidden || document.hidden) return;
+    renderQuotaRing(state.showQuotaRing, state.quotaFraction, state.quotaLabel);
+    if (!report.hidden) {
+      updateQuotaReportMeters();
+      positionReport();
+    }
+  }, 15_000);
   offerQuote(initial.quote);
   api.ready();
 }

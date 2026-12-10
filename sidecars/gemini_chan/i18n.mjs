@@ -3,6 +3,7 @@ import { thaiCopy, thaiActions } from './i18n-th.mjs';
 export const languages = { en: 'English', zh: '简体中文', 'zh-TW': '繁體中文', ja: '日本語', th: 'ไทย' };
 
 export function normalizeLanguage(value) {
+  if (value === 'zh-CN') return 'zh';
   return Object.hasOwn(languages, value) ? value : 'en';
 }
 
@@ -24,6 +25,9 @@ const copy = {
   'Hide the desktop overlay temporarily': ['点击暂隐桌面悬浮', 'クリックしてデスクトップ表示を一時的に隠す', '點擊暫時隱藏桌面懸浮'],
   'Show the desktop overlay': ['点击开启桌面悬浮', 'クリックしてデスクトップ表示をオンにする', '點擊開啟桌面懸浮'],
   'Show the desktop pet': ['点击显示桌宠', 'クリックしてデスクトップペットを表示する', '點擊顯示桌寵'],
+  'Outfit': ['服装', '衣装', '服裝'],
+  'Auto · Follow Routine': ['自动 · 跟随作息', '自動 · 時間帯に連動', '自動 · 跟隨作息'],
+  'Default': ['默认装', '既定の衣装', '預設服裝'],
   'Settings': ['设置', '設定', '設定'],
   'Close': ['关闭', '閉じる', '關閉'],
   'Sidebar': ['侧边栏', 'サイドバー', '側邊欄'],
@@ -90,6 +94,29 @@ const copy = {
   'Claude and GPT models': ['Claude 和 GPT 模型', 'Claude と GPT のモデル', 'Claude 與 GPT 模型'],
   'Reset due': ['等待重置', 'リセット待ち', '等待重設'],
   'Resets in {time}': ['{time}后重置', 'あと {time} でリセット', '{time}後重設'],
+  'Weekly quota segments': ['周额度分段', '週間利用枠を分割', '週額度分段'],
+  'Off': ['关闭', 'オフ', '關閉'],
+  'Weekly days': ['按每周使用日', '毎週の利用曜日', '按每週使用日'],
+  'Custom segments': ['自定义格数', '分割数を指定', '自訂格數'],
+  'Mon': ['一', '月', '一'],
+  'Monday': ['星期一', '月曜日', '星期一'],
+  'Tue': ['二', '火', '二'],
+  'Tuesday': ['星期二', '火曜日', '星期二'],
+  'Wed': ['三', '水', '三'],
+  'Wednesday': ['星期三', '水曜日', '星期三'],
+  'Thu': ['四', '木', '四'],
+  'Thursday': ['星期四', '木曜日', '星期四'],
+  'Fri': ['五', '金', '五'],
+  'Friday': ['星期五', '金曜日', '星期五'],
+  'Sat': ['六', '土', '六'],
+  'Saturday': ['星期六', '土曜日', '星期六'],
+  'Sun': ['日', '日', '日'],
+  'Sunday': ['星期日', '日曜日', '星期日'],
+  'Segments': ['分段数', '分割数', '分段數'],
+  'Today’s floor: keep {percent} for 1 more day': ['今日底线：留 {percent} 给后续 1 天', '今日の目安：残り1日分に {percent} を確保', '今日底線：留 {percent} 給後續 1 天'],
+  'Today’s floor: keep {percent} for {days} more days': ['今日底线：留 {percent} 给后续 {days} 天', '今日の目安：残り{days}日分に {percent} を確保', '今日底線：留 {percent} 給後續 {days} 天'],
+  'Today +{percent}%': ['今日余 +{percent}%', '今日の余裕 +{percent}%', '今日餘 +{percent}%'],
+  'Over −{percent}%': ['超支 −{percent}%', '超過 −{percent}%', '超支 −{percent}%'],
   'Ring': ['圆盘', 'メーター', '圓盤'],
   '{percent} remaining': ['剩余 {percent}', '残り {percent}', '剩餘 {percent}'],
   'Show model quotas': ['展开模型额度', 'モデルの利用枠を表示', '展開模型額度'],
@@ -161,11 +188,19 @@ const actionCopy = {
   brainstorm: ['灵光一闪', 'ひらめき', '靈光一閃'], dangling: ['悬空晃脚', 'ぶら下がる', '懸空晃腳'],
   eat_tokens: ['吃 Token', 'トークンのおやつ', '吃 Token'], edge_peek: ['贴边探头', '端からひょっこり', '貼邊探頭'],
   holo_desk: ['全息工作台', 'ホログラム作業机', '全息工作台'], holo_panels: ['悬浮面板', '空中パネル', '懸浮面板'],
-  pout_turn: ['傲娇转身', 'ぷいっとそっぽ', '傲嬌轉身']
+  pout_turn: ['傲娇转身', 'ぷいっとそっぽ', '傲嬌轉身'],
+  morning_stretch: ['晨起伸懒腰', '朝の伸び', '晨起伸懶腰'],
+  noon_wrist_stretch: ['午间伸腕', 'お昼の手首ストレッチ', '午間伸腕'],
+  evening_lamp: ['点亮月牙灯', '三日月ランプ', '點亮月牙燈'],
+  bedtime_blanket: ['盖上星星毯', '星の毛布', '蓋上星星毯'],
+  planet_flick: ['拨小行星', '小惑星をつつく', '撥小行星'],
+  pet_nuzzle: ['蹭蹭手心', '手のひらにすりすり', '蹭蹭手心'],
+  head_tilt_wait: ['歪头等候', '首をかしげて待つ', '歪頭等候'],
+  quota_half: ['半瓶星光', '半分の星明かり', '半瓶星光']
 };
 
 function entryFor(entries, language) {
-  return entries?.[['zh', 'ja', 'zh-TW'].indexOf(language)];
+  return entries?.[['zh', 'ja', 'zh-TW'].indexOf(language === 'zh-CN' ? 'zh' : language)];
 }
 
 export function t(language, key, values = {}) {

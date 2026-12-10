@@ -1,29 +1,31 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { compareVersions, createUpdateChecker, updateCacheMs } from '../sidecars/gemini_chan/update-checker.mjs';
 import { runInNewContext } from 'node:vm';
+import { createLruCache } from '../scripts/lru-cache.mjs';
+import { resolveCharacterAssets } from '../scripts/asset-resolver.mjs';
 import { contextReadouts, contextTokenCount, renderContextBreakdown } from '../scripts/context-display.mjs';
 import { createPoseScheduler, leasedWork, minPoseDwellMs, workLeaseMs, workPoseMs, workToIdleHoldMs } from '../scripts/pose-scheduler.mjs';
 import { createCompactionTracker, createContextEngine, findAppDataDirs } from '../scripts/context-engine.mjs';
 import { createContextReader, parseContext } from '../sidecars/gemini_chan/context.mjs';
 import { createConversationBubbles, createEventBubbles, createSleepTaps, createToyPlay, createPetPokes, toyCooldownMs } from '../sidecars/gemini_chan/interactions.mjs';
 import { clipTimeoutMs, createClipPlayback, createHookOneShots, createIdleCycle, oneShotMs } from '../sidecars/gemini_chan/idle.mjs';
-import { resolveVideo, withVideo } from '../sidecars/gemini_chan/video-assets.mjs';
+import { resolveVideo } from '../sidecars/gemini_chan/video-assets.mjs';
 import { clearDesktopRecord, createDesktopController, electronArgs, electronExecutable, liveDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
 import { desktopMask, desktopPositionKeys, desktopScales, displayKeys, readActiveConversation, readHookState, readJson, readPresentation, readUnifiedConfig,
-  reportVisibleConversation, resetDesktopPositions, resolveRuntimeDirectory, setPresentation, setUnifiedConfig, toggleDesktopMask, watchUnifiedConfig, withFileLock, writeJson } from '../scripts/runtime-paths.mjs';
+  reportVisibleConversation, resetDesktopPositions, resolveRuntimeDirectory, setPresentation, setUnifiedConfig, toggleDesktopMask, watchUnifiedConfig, weeklyQuotaDefaults, withFileLock, writeJson } from '../scripts/runtime-paths.mjs';
 import { actionLabel, contextTooltip, languages, normalizeLanguage, t as translate } from '../sidecars/gemini_chan/i18n.mjs';
 import { completionCue, createSoundPlayer, soundForAction } from '../sidecars/gemini_chan/sfx.mjs';
 import { createQuotePicker, mergeLocalizedQuotes, mergeQuotes } from '../sidecars/gemini_chan/quotes.mjs';
-import { emptyQuota, parseQuota, quotaPool, quotaRefreshIntervalMs, quotaSignals, quotaSnapshotMaxAgeMs } from '../sidecars/gemini_chan/quota.mjs';
+import { boundQuotaTier, emptyQuota, parseQuota, quotaPool, quotaRefreshIntervalMs, quotaSignals, quotaSnapshotMaxAgeMs } from '../sidecars/gemini_chan/quota.mjs';
 import { fetchAgyQuota, readAntigravityAccountFingerprint, resolveAgyExecutable } from '../sidecars/gemini_chan/quota-client.mjs';
-import { formatCountdown, formatPercent } from '../sidecars/gemini_chan/quota-format.mjs';
+import { formatCountdown, formatPercent, normalizeWeeklyQuotaDays, normalizeWeeklyQuotaSegments, quotaMeterCopy, renderQuotaMeter, weeklyQuotaMeter } from '../sidecars/gemini_chan/quota-format.mjs';
 import { thaiCopy } from '../sidecars/gemini_chan/i18n-th.mjs';
 import { characterPack, createAntigravityAdapter } from '../desktop/adapters/antigravity.mjs';
 import { actionPlaybackRate, createActionPlayback, createTokenReward, createVideoSlots, dragAction, dragInteracts } from '../desktop/action-playback.mjs';
@@ -48,6 +50,7 @@ test('plugin metadata and sidecar entry point match the native schemas', () => {
   assert.equal(plugin.name, 'gemini-chan');
   assert.equal(plugin.displayName, 'Gemini-chan');
   assert.equal(plugin.version, '1.0.4');
+  assert.match(plugin.description, /37 WebM animations/);
   assert.match(plugin.description, /English.*Simplified Chinese.*Traditional Chinese.*Japanese.*Thai/);
   assert.equal(read('package.json').version, plugin.version);
   assert.equal(read('desktop/package.json').version, plugin.version);
@@ -494,6 +497,7 @@ test('sidecar status selects actions in both modes and restores Auto with its ow
     }
     if (path === '/api/actions') return Response.json({ actions: catalog, quoteBooks: { en: {} } });
     if (path === '/assets/videos/coding.webm') return new Response('video');
+    if (path === '/assets/states/idle_01.png') return new Response(null, { status: 404 });
     if (path === '/api/action') {
       const { action } = JSON.parse(options.body);
       snapshot.settings.autoMode = action === 'auto';
@@ -505,9 +509,10 @@ test('sidecar status selects actions in both modes and restores Auto with its ow
   const browserScript = readFileSync(join(root, 'sidecars/gemini_chan/app.js'), 'utf8')
     .replace(/^import .+;$/gm, '');
   runInNewContext(browserScript, {
+    createLruCache,
     actionLabel, contextTooltip, normalizeLanguage, t: translate, createSoundPlayer,
     createQuotePicker: () => () => 'Picked ' + ++quotePicks,
-    contextReadouts, contextTokenCount, renderContextBreakdown, bubbleRemaining,
+    contextReadouts, contextTokenCount, renderContextBreakdown, bubbleRemaining, normalizeWeeklyQuotaDays,
     createQuoteThrottle: display => createQuoteThrottle(display, {
       now: () => uiTime,
       schedule(callback) { flushQuote = callback; return callback; },
@@ -733,14 +738,24 @@ const additions = [
   ['edge_peek', 'vibe', 'Peekaboo', '👀'],
   ['holo_desk', 'work', 'Holographic Desk', '⌨'],
   ['holo_panels', 'work', 'Holographic Panels', '❖'],
-  ['pout_turn', 'reaction', 'Pout & Turn', '💢']
+  ['pout_turn', 'reaction', 'Pout & Turn', '💢'],
+  ['morning_stretch', 'vibe', 'Morning Stretch', '☀'],
+  ['noon_wrist_stretch', 'vibe', 'Wrist Stretch', '✋'],
+  ['evening_lamp', 'vibe', 'Moon Lamp', '☽'],
+  ['bedtime_blanket', 'vibe', 'Starry Blanket', '☾'],
+  ['planet_flick', 'vibe', 'Planet Flick', '🪐'],
+  ['pet_nuzzle', 'reaction', 'Happy Nuzzle', '♡'],
+  ['head_tilt_wait', 'vibe', 'Head Tilt', '◔'],
+  ['quota_half', 'reaction', 'Half Star Jar', '✧']
 ];
+const routineActionIds = additions.slice(-8).map(([id]) => id);
 const ids = [...originalIds, ...additions.map(([id]) => id)];
 const fallbacks = { wrench: 'coding', notes: 'reading', brainstorm: 'thinking',
   dangling: 'sweat', eat_tokens: 'done', edge_peek: 'waiting',
-  holo_desk: 'coding', holo_panels: 'searching', pout_turn: 'sweat' };
+  holo_desk: 'coding', holo_panels: 'searching', pout_turn: 'sweat',
+  bedtime_blanket: 'sleeping', pet_nuzzle: 'petting', head_tilt_wait: 'waiting', quota_half: 'low_quota' };
 
-test('all 29 actions declare valid groups, frames and bubble styles', () => {
+test('all 37 actions declare valid groups, frames and bubble styles', () => {
   assert.deepEqual(actions.map(action => action.id), ids);
   const stateDir = join(root, 'assets/states');
   assert.deepEqual(readdirSync(stateDir).filter(file => file.endsWith('.png')).sort(),
@@ -748,11 +763,14 @@ test('all 29 actions declare valid groups, frames and bubble styles', () => {
   assert.deepEqual(actions.slice(originalIds.length).map(({ id, group, label, icon }) => [id, group, label, icon]),
     additions);
   assert.deepEqual(actions.filter(action => action.idleAmbient).map(action => action.id),
-    ['reading', 'coffee', 'proud', 'music', 'waiting', 'magic', 'spin', 'wave', 'notes', 'edge_peek']);
-  assert.deepEqual(actions.filter(action => action.oneShot).map(action => action.id), ['spin', 'wave', 'eat_tokens', 'pout_turn']);
+    ['reading', 'coffee', 'proud', 'music', 'waiting', 'magic', 'spin', 'wave', 'notes', 'edge_peek',
+      ...routineActionIds.filter(id => id !== 'pet_nuzzle')]);
+  assert.deepEqual(actions.filter(action => action.oneShot).map(action => action.id),
+    ['spin', 'wave', 'eat_tokens', 'pout_turn', ...routineActionIds]);
   const styles = {
     thinking: 'thought', sleeping: 'thought', error: 'burst', reset_hype: 'burst',
-    sweat: 'burst', proud: 'burst', magic: 'burst', petting: 'love', wave: 'love', brainstorm: 'thought', dangling: 'burst', eat_tokens: 'love', pout_turn: 'burst'
+    sweat: 'burst', proud: 'burst', magic: 'burst', petting: 'love', wave: 'love', brainstorm: 'thought', dangling: 'burst', eat_tokens: 'love', pout_turn: 'burst',
+    evening_lamp: 'love', bedtime_blanket: 'thought', pet_nuzzle: 'love'
   };
   for (const [index, action] of actions.entries()) {
     if (index < originalIds.length) assert.equal(action.group, index < 6 ? 'work' : 'reaction');
@@ -775,7 +793,9 @@ test('all 29 actions declare valid groups, frames and bubble styles', () => {
 test('quotes.json provides short lines for every action and twelve ambient lines', () => {
   assert.deepEqual(Object.keys(quotes.states), ids);
   for (const [id, lines] of Object.entries(quotes.states)) {
-    assert.equal(lines.length, ['holo_desk', 'holo_panels'].includes(id) ? 3 : id in fallbacks ? 1 : 8);
+    const expected = routineActionIds.includes(id) ? 2 :
+      ['holo_desk', 'holo_panels'].includes(id) ? 3 : id in fallbacks ? 1 : 8;
+    assert.equal(lines.length, expected, id);
   }
   assert.equal(quotes.ambient.length, 12);
   const all = [...Object.values(quotes.states).flat(), ...quotes.ambient];
@@ -786,7 +806,7 @@ test('quotes.json provides short lines for every action and twelve ambient lines
   for (const [name, lines] of [...Object.entries(quotes.states), ['ambient', quotes.ambient]]) {
     const counts = lines.map(wordCount);
     assert.ok(counts.every(count => count >= 1 && count <= 8), name);
-    if (name in fallbacks) continue;
+    if (name in fallbacks || routineActionIds.includes(name)) continue;
     assert.equal(counts.filter(count => count <= 4).length, name === 'ambient' ? 9 : 6, name);
   }
   assert.deepEqual(mergeQuotes(ids, quotes, null), quotes);
@@ -970,14 +990,18 @@ test('sidecar ambient video ends on its receipt or the fallback deadline', () =>
   }
 });
 
-test('sidecar publishes all 29 WebMs by action ID with their original PNG fallback', () => {
+test('sidecar publishes all 37 WebMs by action ID with their original PNG fallback', () => {
   const videos = join(root, 'assets', 'videos');
   for (const action of actions) {
     const name = action.id + '.webm';
     const file = resolveVideo(videos, name);
     assert.ok(file, name);
     assert.equal(readFileSync(file).subarray(0, 4).toString('hex'), '1a45dfa3', name);
-    assert.deepEqual(withVideo(videos, action), { ...action, video: '/assets/videos/' + name });
+    const { actions: [resolved] } = resolveCharacterAssets([action], {
+      framesDir: join(root, 'assets/states'), videosDir: videos, target: 'sidecar'
+    });
+    assert.deepEqual(resolved, { ...action, frames: action.frames.map(file => '/assets/states/' + file),
+      video: '/assets/videos/' + name });
   }
 });
 
@@ -987,7 +1011,10 @@ test('sidecar video resolver rejects traversal, directories and symlinks outside
   mkdirSync(videos);
   mkdirSync(join(videos, 'directory.webm'));
   const action = { id: 'idle', frames: ['idle_01.png', 'idle_02.png'] };
-  assert.deepEqual(withVideo(videos, { ...action, video: '../elsewhere.webm' }), action);
+  const resolve = action => resolveCharacterAssets([action], {
+    framesDir: join(root, 'assets/states'), videosDir: videos, target: 'sidecar'
+  }).actions[0];
+  assert.equal(resolve({ ...action, video: '../elsewhere.webm' }).video, undefined);
   for (const file of ['../idle.webm', '..\\idle.webm', '/idle.webm', 'idle.mp4',
     '%2e%2e%2fidle.webm', 'directory.webm', 'idle.webm\n', null]) {
     assert.equal(resolveVideo(videos, file), undefined, String(file));
@@ -996,7 +1023,7 @@ test('sidecar video resolver rejects traversal, directories and symlinks outside
   writeFileSync(external, '');
   symlinkSync(external, join(videos, 'idle.webm'));
   assert.equal(resolveVideo(videos, 'idle.webm'), undefined);
-  assert.deepEqual(withVideo(videos, action), action);
+  assert.equal(resolve(action).video, undefined);
 });
 
 function bridge(t) {
@@ -1032,7 +1059,7 @@ test('desktop character loader resolves the shared assets and merges custom quot
   }));
   const character = loadCharacter({ ...characterPack, customQuotesPath });
   assert.equal(character.logoPath, join(root, 'assets/logo.png'));
-  assert.equal(character.actions.length, 29);
+  assert.equal(character.actions.length, 37);
   assert.deepEqual(character.actions.flatMap(action => action.frames).map(fileURLToPath),
     actions.flatMap(action => action.frames.map(frame => join(root, 'assets/states', frame))));
   assert.deepEqual(character.quotes.states.idle, [...quotes.states.idle, 'A custom desktop line.']);
@@ -1142,7 +1169,7 @@ test('desktop discovers WebM assets, keeps PNG fallback and validates configured
   const frame = join(framesDir, 'idle_01.png');
   copyFileSync(join(root, 'assets/states/idle_01.png'), frame);
   const actionsPath = join(runtime, 'actions.json');
-  const pack = { ...characterPack, framesDir, actionsPath, customQuotesPath: undefined };
+  const pack = { ...characterPack, framesDir, actionsPath, customQuotesPath: undefined, skin: 'default' };
   const idle = { id: 'idle', frames: ['idle_01.png'], frameMs: 450 };
   const load = (action, override) => {
     writeFileSync(actionsPath, JSON.stringify([action]));
@@ -1394,11 +1421,14 @@ test('desktop quota report lists only measured shared windows, with rounded perc
     claude5h: { fraction: 1, resetTime }
   });
   assert.deepEqual(formatQuotaReport(complete), [
-    ['Gemini · Weekly', '93%'], ['Gemini · 5h', '96%'], ['Claude / GPT · Weekly', '64%'], ['Claude / GPT · 5h', '100%']
+    { id: 'gemini:weekly', name: 'Gemini · Weekly', fraction: 0.929, resetTime, percentage: '93%' },
+    { id: 'gemini:5h', name: 'Gemini · 5h', fraction: 0.959, resetTime, percentage: '96%' },
+    { id: 'claude:weekly', name: 'Claude / GPT · Weekly', fraction: 0.639, resetTime, percentage: '64%' },
+    { id: 'claude:5h', name: 'Claude / GPT · 5h', fraction: 1, resetTime, percentage: '100%' }
   ]);
   assert.deepEqual(formatQuotaReport(quota({
     geminiWeekly: { fraction: NaN, resetTime }, claudeWeekly: { fraction: 0, resetTime }
-  })), [['Claude / GPT · Weekly', '0%']]);
+  })), [{ id: 'claude:weekly', name: 'Claude / GPT · Weekly', fraction: 0, resetTime, percentage: '0%' }]);
   assert.deepEqual(formatQuotaReport(quota()), []);
   assert.deepEqual(formatQuotaReport(emptyQuota), []);
   assert.deepEqual(quotaPool(complete, 'gemini:5h'), { name: 'Gemini · 5h', fraction: 0.959, resetTime });
@@ -1451,12 +1481,17 @@ test('installer copies plugin and desktop sources without Electron dependencies'
   assert.equal(result.status, 0, result.stderr);
   const installed = join(runtime, '.gemini/config/plugins/gemini-chan');
   assert.ok(existsSync(join(installed, 'plugin.json')));
+  assert.equal(existsSync(join(installed, 'unified-config.json')), false);
   assert.ok(existsSync(join(installed, 'assets/logo.png')));
   assert.ok(existsSync(join(installed, 'desktop/main.mjs')));
   assert.ok(existsSync(join(installed, 'scripts/context-engine.mjs')));
   assert.ok(existsSync(join(installed, 'scripts/context-display.mjs')));
+  for (const file of ['gemini-chan-preview.gif', 'states-showcase.png']) {
+    const relative = join('docs', 'images', file);
+    assert.deepEqual(readFileSync(join(installed, relative)), readFileSync(join(root, relative)));
+  }
   assert.equal(existsSync(join(installed, 'desktop/node_modules')), false);
-  assert.equal(readdirSync(join(installed, 'assets/videos')).length, 29);
+  assert.equal(readdirSync(join(installed, 'assets/videos')).length, 37);
   const registration = readJson(join(runtime, 'desktop-launcher.json'));
   assert.equal(registration.desktopDir, join(root, 'desktop'));
   assert.ok(Number.isSafeInteger(registration.updatedAt));
@@ -1526,7 +1561,7 @@ test('desktop toggle probes PID liveness, launches once and requests a clean qui
     if (!running) throw Object.assign(new Error('dead'), { code: 'ESRCH' });
   };
   const controller = createDesktopController(join(runtime, 'missing'), {
-    ...paths, platform: 'win32', signal, runtimeDir: join(runtime, 'runtime'),
+    ...paths, runtimeDir: join(runtime, 'desktop-runtime'), platform: 'win32', signal,
     async wait() {
       assert.deepEqual(readJson(paths.quitPath), instance);
       clearDesktopRecord(paths.pidPath, instance);
@@ -1591,6 +1626,25 @@ test('desktop toggle probes PID liveness, launches once and requests a clean qui
   ]);
   assert.deepEqual(transitions.map(result => result.running), [true, true, false, true]);
   assert.equal(launches, 3);
+
+  clearDesktopRecord(paths.pidPath, instance);
+  const launchFailure = Object.assign(new Error('spawn EACCES'), { code: 'EACCES' });
+  const reported = [];
+  const failing = createDesktopController(desktop, {
+    ...paths, runtimeDir: join(runtime, 'desktop-runtime'), platform: 'win32', signal,
+    onError: (message, error) => reported.push([message, error]),
+    wait: async () => {},
+    launch() {
+      const child = new EventEmitter();
+      child.unref = () => {};
+      queueMicrotask(() => child.emit('error', launchFailure));
+      return child;
+    }
+  });
+  const failed = await failing.toggle();
+  assert.equal(failed.running, false);
+  assert.match(failed.hint, /Could not start the desktop pet/);
+  assert.deepEqual(reported, [['Could not start desktop pet', launchFailure]]);
 });
 
 test('desktop menu and registration use the same global visibility shortcut', () => {
@@ -1999,49 +2053,37 @@ test('Antigravity account fingerprints change with the selected login without ex
   assert.notEqual(readAntigravityAccountFingerprint({ appDataDir: directory }), first);
 });
 
-test('fetchAgyQuota resolves POSIX and Windows agy executables, invokes usage --json, and handles errors and timeouts', async t => {
+test('fetchAgyQuota resolves POSIX and Windows agy executables, invokes usage --json, falls back for older CLIs, and handles errors/timeouts', async t => {
   const { runtime } = bridge(t);
   const binDir = join(runtime, 'bin');
-  const winInstallDir = join(runtime, 'AppData', 'Local', 'agy', 'bin');
   mkdirSync(binDir, { recursive: true });
-  mkdirSync(winInstallDir, { recursive: true });
   const fakeAgy = join(binDir, 'agy');
-  const fakeWinAgy = join(winInstallDir, 'agy.exe');
-  writeFileSync(fakeWinAgy, '');
   const expectedPayload = usagePayload({
     name: 'Gemini Models',
     buckets: [usageBucket('gemini-5h', 0.75, late)]
   });
   writeFileSync(fakeAgy, `#!/bin/sh
 if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
-  printf '%s\\n' '${JSON.stringify(expectedPayload)}'
+  printf '%s\n' '${JSON.stringify(expectedPayload)}'
   exit 0
 fi
 exit 2
 `, { mode: 0o755 });
 
-  assert.equal(resolveAgyExecutable({
-    env: { PATH: `"${join(runtime, 'missing')}";"${winInstallDir}"` },
-    home: runtime,
-    platform: 'win32'
-  }), fakeWinAgy);
-  assert.equal(resolveAgyExecutable({
-    env: { PATH: '', LOCALAPPDATA: join(runtime, 'AppData', 'Local') },
-    home: join(runtime, 'other-home'),
-    platform: 'win32'
-  }), fakeWinAgy);
+
 
   if (process.platform === 'win32') return;
 
-  assert.equal(resolveAgyExecutable({ env: { PATH: binDir }, home: runtime, platform: 'linux' }), fakeAgy);
-  const parsed = await fetchAgyQuota({ env: { PATH: binDir }, home: runtime, platform: 'linux' });
+  const options = { env: { PATH: binDir }, home: runtime, platform: 'linux' };
+  assert.equal(resolveAgyExecutable(options), fakeAgy);
+  const parsed = await fetchAgyQuota(options);
   assert.equal(parsed.available, true);
   assert.deepEqual(quotaPool(parsed, 'gemini:5h'), { name: 'Gemini · 5h', fraction: 0.75, resetTime: late });
 
-  // Older agy versions reject `usage` with exit code 2; fallback invokes `-p /usage --output-format json`.
+  // Older agy versions reject the usage subcommand; use the supported prompt fallback.
   writeFileSync(fakeAgy, `#!/bin/sh
 if [ "$1" = "-p" ] && [ "$2" = "/usage" ] && [ "$3" = "--output-format" ] && [ "$4" = "json" ]; then
-  printf '%s\\n' '${JSON.stringify(expectedPayload)}'
+  printf '%s\n' '${JSON.stringify(expectedPayload)}'
   exit 0
 fi
 echo 'Error: unexpected argument "usage".' >&2
@@ -2053,9 +2095,77 @@ exit 2
 
   writeFileSync(fakeAgy, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   assert.deepEqual(await fetchAgyQuota({ executable: fakeAgy }), emptyQuota);
-
   writeFileSync(fakeAgy, '#!/bin/sh\nsleep 2\n', { mode: 0o755 });
   assert.deepEqual(await fetchAgyQuota({ executable: fakeAgy, timeoutMs: 80 }), emptyQuota);
+});
+
+test('quota executable lookup uses target-platform path syntax on any test host', () => {
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', String.raw`
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const candidates = [];
+    let installed;
+    fs.statSync = path => {
+      candidates.push(path);
+      return { isFile: () => path === installed };
+    };
+    fs.accessSync = path => assert.equal(path, installed);
+    syncBuiltinESMExports();
+    const { resolveAgyExecutable } = await import('./sidecars/gemini_chan/quota-client.mjs');
+    installed = 'C:\\Local App Data\\agy\\bin\\agy.exe';
+    const env = { LOCALAPPDATA: 'C:\\Local App Data', Path: 'relative;/rooted;C:drive-relative;"D:/Tools";"\\\\server\\share\\bin"' };
+    assert.equal(resolveAgyExecutable({ env, home: 'C:/Users/demo', platform: 'win32' }), installed);
+    assert.deepEqual(candidates.splice(0), [installed]);
+    installed = '\\\\server\\share\\bin\\agy.exe';
+    assert.equal(resolveAgyExecutable({ env, home: 'C:/Users/demo', platform: 'win32' }), installed);
+    assert.deepEqual(candidates.splice(0), ['C:\\Local App Data\\agy\\bin\\agy.exe',
+      'C:\\Users\\demo\\AppData\\Local\\agy\\bin\\agy.exe', 'D:\\Tools\\agy.exe', installed]);
+    installed = '/opt/bin/agy';
+    for (const platform of ['darwin', 'linux']) {
+      assert.equal(resolveAgyExecutable({ env: { PATH: 'relative:/opt/bin' }, home: '/home/demo', platform }), installed);
+      assert.deepEqual(candidates.splice(0), ['/home/demo/.local/bin/agy', installed]);
+    }
+  `], { cwd: root, encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('quota forwards stderr from execFile and retries the legacy CLI with target-specific PATH', () => {
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', String.raw`
+    import assert from 'node:assert/strict';
+    import childProcess from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const calls = [];
+    childProcess.execFile = (command, args, options, callback) => {
+      calls.push([command, args, options.env.PATH]);
+      queueMicrotask(() => args[0] === 'usage'
+        ? callback(Object.assign(new Error('CLI failed'), { code: 2 }), '', 'unexpected argument "usage"')
+        : callback(null, ${JSON.stringify(JSON.stringify(usagePayload({ buckets: [usageBucket('gemini-5h', 0.75, late)] })))}, ''));
+      return {};
+    };
+    syncBuiltinESMExports();
+    const { fetchAgyQuota } = await import('./sidecars/gemini_chan/quota-client.mjs');
+    const { emptyQuota, quotaPool } = await import('./sidecars/gemini_chan/quota.mjs');
+    const cases = [
+      ['win32', 'C:/Program Files/agy/agy.exe', { Path: '"D:/Tools";relative;/rooted' }, 'D:/Tools;C:/Program Files/agy'],
+      ['linux', '/opt/agy/agy', { PATH: 'relative:/usr/bin' }, '/usr/bin:/opt/agy'],
+      ['darwin', '/opt/agy/agy', { PATH: '/usr/bin:relative' }, '/usr/bin:/opt/agy']
+    ];
+    for (const [platform, executable, env, path] of cases) {
+      const quota = await fetchAgyQuota({ platform, executable, env });
+      assert.equal(quota.available, true);
+      assert.equal(quotaPool(quota, 'gemini:5h').fraction, 0.75);
+      assert.deepEqual(calls.splice(0), [[executable, ['usage', '--json'], path],
+        [executable, ['-p', '/usage', '--output-format', 'json'], path]]);
+    }
+    for (const executable of ['/rooted/agy.exe', 'C:relative/agy.exe', 'agy.exe']) {
+      assert.equal(await fetchAgyQuota({ platform: 'win32', executable }), emptyQuota);
+    }
+    assert.equal(calls.length, 0);
+  `], { cwd: root, encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test('agy prefers the official install, rejects relative candidates, and receives only allowed environment variables', async t => {
@@ -2391,6 +2501,43 @@ test('Context reads SQLite model and actual window, then falls back through a tr
   }
 });
 
+test('Context maps Gemini 4 Neon and refreshes plugin skill counts after ten seconds', t => {
+  const { runtime } = bridge(t);
+  const appData = join(runtime, 'host');
+  const logs = join(appData, 'brain', 'neon', '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const config = join(runtime, '.gemini', 'config');
+  const skill = (directory, name) => {
+    const path = join(directory, name);
+    mkdirSync(path, { recursive: true });
+    writeFileSync(join(path, 'SKILL.md'), '# ' + name);
+  };
+  const plugins = join(config, 'plugins', 'example', 'skills');
+  skill(join(config, 'skills'), 'shared');
+  skill(plugins, 'shared');
+  skill(plugins, 'one');
+  skill(join(appData, 'builtin', 'skills'), 'built-in');
+  writeFileSync(join(appData, 'antigravity_state.pbtxt'), 'last_selected_agent_model: MODEL_PLACEHOLDER_M537');
+  writeFileSync(join(logs, 'transcript_full.jsonl'),
+    JSON.stringify({ type: 'USER_INPUT', step_index: 0, content: 'Hello' }) + '\n');
+
+  let now = 1000;
+  const engine = createContextEngine({ home: runtime, clock: () => now, pollMs: 0 });
+  const target = engine.select('neon', appData);
+  const first = engine.read(target);
+  assert.equal(first.model, 'gemini-4-neon-high');
+  assert.equal(first.modelLabel, 'Gemini 4 Neon High');
+  assert.equal(first.skillsCount, 3);
+  skill(plugins, 'two');
+  now += 9999;
+  assert.equal(engine.read(target).etag, first.etag);
+  now++;
+  const next = engine.read(target);
+  assert.equal(next.skillsCount, 4);
+  assert.notEqual(next.etag, first.etag);
+  assert.equal(next.usedTokens, first.usedTokens);
+});
+
 test('sidebar publishes an atomic Context summary and desktop uses it only while fresh and in scope', t => {
   runSidecarTest(t, `
     const { mkdirSync, writeFileSync } = await import('node:fs');
@@ -2530,7 +2677,7 @@ test('sidecar shows the contextual pout and resumes its pose after playback', t 
     const finish = routes.get('POST /api/action/finished');
     setUnifiedConfig({ language: 'zh' });
     for (let i = 0; i < 4; i++) {
-      assert.equal(act({ action: 'pet' }).state, 'petting');
+      assert.match(act({ action: 'pet' }).state, /^(?:petting|pet_nuzzle)$/);
       globalThis.advanceClock += 1000;
     }
     const idle = act({ action: 'pet' });
@@ -2599,7 +2746,8 @@ test('desktop and sidecar share the same dark bubble palette across all variants
   }
   assert.match(shared, /\[data-bubble-style="thought"\]::after/);
   assert.match(shared, /\[data-bubble-style="love"\] \.bubble-heart/);
-  assert.match(desktop, /\[data-quota-report\] \.quote-line\s*\{[^}]*grid-template-columns/);
+  assert.match(desktop, /\[data-quota-report\] \.quote-line\s*\{[^}]*display: grid/);
+  assert.match(desktop, /\.quota-report-meter\s*\{[^}]*border: 1px solid/);
 });
 
 test('quiet task bubbles preserve new turns, completions, errors and quota alongside same-turn deduplication', () => {
@@ -2682,7 +2830,7 @@ test('toy selection gates chase, lets work interrupt it and throttles toy bubble
   assert.equal(toy.kind, null);
 });
 
-test('all 29 actions and interaction pools have copy in English, Simplified Chinese, Traditional Chinese, Japanese, and Thai', () => {
+test('all 37 actions and interaction pools have copy in English, Simplified Chinese, Traditional Chinese, Japanese, and Thai', () => {
   const actions = read('sidecars/gemini_chan/actions.json');
   const en = read('sidecars/gemini_chan/quotes.json');
   const zh = read('sidecars/gemini_chan/quotes-zh.json');
@@ -2695,12 +2843,13 @@ test('all 29 actions and interaction pools have copy in English, Simplified Chin
   };
   const books = mergeLocalizedQuotes(actions.map(action => action.id), en, { zh, 'zh-TW': zhTw, ja, th }, custom);
   for (const [language, book] of Object.entries(books)) {
-    assert.equal(Object.keys(book.states).length, 29);
+    assert.equal(Object.keys(book.states).length, 37);
     const script = { en: /[a-z]/i, zh: /\p{Script=Han}/u, 'zh-TW': /\p{Script=Han}/u, ja: /\p{Script=Hiragana}/u, th: /\p{Script=Thai}/u }[language];
     assert.ok(book.ambient.length >= 8);
     assert.match(book.ambient.join(' '), script);
     for (const action of actions) {
-      assert.ok(book.states[action.id].length >= (language === 'th' ? 3 : (action.id in fallbacks ? 1 : 4)));
+      const minimum = language === 'th' ? 3 : routineActionIds.includes(action.id) ? 2 : action.id in fallbacks ? 1 : 4;
+      assert.ok(book.states[action.id].length >= minimum, action.id);
       assert.match(book.states[action.id].join(' '), script, action.id);
       if (language !== 'en') assert.match(actionLabel(language, action), /[^\x00-\x7F]/);
     }
@@ -2749,9 +2898,10 @@ test('unified configuration migrates legacy files once and preserves all eight v
     quotaRingDisplay: 'always', contextRingDisplay: 'hidden', edgeInset: 0, ignoreReducedMotion: false, showDockIcon: false,
     characterPosition: { x: 326, y: 273 }, quotaRingPosition: null, contextRingPosition: null,
     language: 'zh', sfxEnabled: true, showBubble: false, quietBubbles: false, alwaysOnTop: false,
-    side: 'right', scale: 1.2, quotaSelection: 'claude:weekly', contextRingMode: 'percent',
+    side: 'right', scale: 1.2, skin: 'auto', quotaSelection: 'claude:weekly', contextRingMode: 'percent',
     showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: false,
-    checkUpdates: true, autoMode: true, pinned: null, revision: 1
+    checkUpdates: true, autoMode: true, pinned: null, revision: 1,
+    weeklyQuotaSegmentMode: 'schedule', weeklyQuotaDays: [1, 2, 3, 4, 5, 6, 0], weeklyQuotaSegments: 7
   });
   assert.equal(readPresentation(oldPresentation).showPet, false);
   writeJson(oldPresentation, { language: 'en' });
@@ -2792,8 +2942,11 @@ test('native sidecar serves a parseable import-free /app.js bundle', t => {
     const response = routes.get('GET /app.js')();
     assert.equal(response.status, 200);
     const bundleText = await response.text();
-    assert.doesNotThrow(() => new Function(bundleText));
+    const { Script } = await import('node:vm');
+    assert.doesNotThrow(() => new Script(bundleText));
     assert.match(bundleText, /function renderContextBreakdown/);
+    assert.match(bundleText, /function renderQuotaMeter/);
+    assert.match(bundleText, /function normalizeWeeklyQuotaSegments/);
     assert.match(bundleText, /bell: \[/);
     assert.match(bundleText, /Desktop Pet/);
     assert.ok([...bundleText].some(char => char.codePointAt(0) >= 0x0E00 && char.codePointAt(0) <= 0x0E7F));
@@ -2802,6 +2955,141 @@ test('native sidecar serves a parseable import-free /app.js bundle', t => {
     assert.doesNotMatch(bundleText, /Sidebar only/);
     assert.doesNotMatch(bundleText, /^\s*(?:import|export)\s/m);
   `);
+});
+
+test('weekly quota config normalizes days and segments and migrates legacy settings', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'gemini-weekly-config-'));
+  t.after(() => rmSync(directory, { recursive: true }));
+  const path = join(directory, 'unified-config.json');
+  const legacy = { autoMode: true, pinned: null, characterPosition: null, revision: 8 };
+  const defaults = weeklyQuotaDefaults;
+  assert.deepEqual(defaults, {
+    weeklyQuotaSegmentMode: 'schedule',
+    weeklyQuotaDays: [1, 2, 3, 4, 5, 6, 0],
+    weeklyQuotaSegments: 7
+  });
+  const expectConfig = (fields = {}) => {
+    const config = readUnifiedConfig(path);
+    const expected = { ...defaults, ...fields };
+    for (const key of Object.keys(expected)) assert.deepEqual(config[key], expected[key]);
+    assert.equal(Object.hasOwn(config, 'weeklyQuotaSegmentsEnabled'), false);
+  };
+  expectConfig();
+  writeJson(path, legacy);
+  expectConfig();
+  assert.deepEqual(readJson(path), legacy);
+  for (const [old, expected] of [
+    [{ weeklyQuotaSegmentsEnabled: false }, { weeklyQuotaSegmentMode: 'off' }],
+    [{ weeklyQuotaSegmentsEnabled: true, weeklyQuotaSegments: 7 }, {}],
+    [{ weeklyQuotaSegments: 9 }, { weeklyQuotaSegmentMode: 'custom', weeklyQuotaSegments: 9 }],
+    [{ weeklyQuotaSegmentsEnabled: true, weeklyQuotaSegments: 5 }, { weeklyQuotaSegmentMode: 'custom', weeklyQuotaSegments: 5 }],
+    [{ weeklyQuotaSegmentsEnabled: false, weeklyQuotaSegments: 9 }, { weeklyQuotaSegmentMode: 'off', weeklyQuotaSegments: 9 }],
+    [{ weeklyQuotaSegmentsEnabled: false, weeklyQuotaSegmentMode: 'schedule' }, {}],
+    [{ weeklyQuotaSegmentMode: 'broken', weeklyQuotaSegments: 19 }, { weeklyQuotaSegments: 19 }]
+  ]) {
+    writeJson(path, { ...legacy, ...old });
+    expectConfig(expected);
+  }
+
+  for (const [value, expected] of [[-3, 2], [1, 2], [2, 2], [6.9, 6], [20, 20], [25, 20],
+    ['invalid', 7], ['12', 7], [null, 7], [true, 7], [{}, 7]]) {
+    assert.ok(setUnifiedConfig({ weeklyQuotaSegments: value }, path));
+    assert.equal(readJson(path).weeklyQuotaSegments, expected);
+  }
+  for (const invalid of [[], null, '1,2', [7], [-1], [2, '3'], [2.5], Array(2)]) {
+    assert.deepEqual(normalizeWeeklyQuotaDays(invalid), defaults.weeklyQuotaDays);
+    assert.ok(setUnifiedConfig({ weeklyQuotaDays: invalid }, path));
+    assert.deepEqual(readJson(path).weeklyQuotaDays, defaults.weeklyQuotaDays);
+  }
+  assert.deepEqual(normalizeWeeklyQuotaDays([0, 5, 1, 5, 2]), [1, 2, 5, 0]);
+  assert.ok(setUnifiedConfig({ weeklyQuotaSegmentMode: 'custom', weeklyQuotaDays: [4, 4], weeklyQuotaSegments: 14 }, path));
+  expectConfig({ weeklyQuotaSegmentMode: 'custom', weeklyQuotaDays: [4], weeklyQuotaSegments: 14 });
+  const { revision } = readJson(path);
+  assert.ok(setUnifiedConfig({ weeklyQuotaDays: [4] }, path));
+  assert.equal(readJson(path).revision, revision);
+  assert.equal(setUnifiedConfig({ weeklyQuotaSegmentMode: 'other' }, path), false);
+  assert.equal(setUnifiedConfig({ weeklyQuotaSegmentsEnabled: 'true' }, path), false);
+  assert.ok(setUnifiedConfig({ weeklyQuotaSegmentsEnabled: false }, path));
+  expectConfig({ weeklyQuotaSegmentMode: 'off', weeklyQuotaDays: [4], weeklyQuotaSegments: 14 });
+  assert.equal(Object.hasOwn(readJson(path), 'weeklyQuotaSegmentsEnabled'), false);
+  for (const value of [NaN, Infinity, -Infinity, undefined]) assert.equal(normalizeWeeklyQuotaSegments(value), 7);
+});
+
+test('weekly quota meter aligns with future selected local days for arbitrary reset dates', () => {
+  const config = { weeklyQuotaSegmentMode: 'schedule', weeklyQuotaDays: [1, 2, 3, 4, 5] };
+  const local = (day, hour) => new Date(2026, 11, day, hour);
+  const meter = (today, reset, fraction, prefs = config, id = 'gemini:weekly') => weeklyQuotaMeter({
+    id, resetTime: reset?.toISOString(), fraction
+  }, prefs, Number(today));
+  const result = (segments, futureActiveDays, expected, pace = null) => ({ segments, futureActiveDays, expected, pace });
+  const tuesday = local(15, 20);
+  assert.deepEqual(meter(local(11, 14), tuesday, 0.45), result(5, 2, 0.4, 5));
+  assert.deepEqual(meter(local(12, 14), tuesday, 0.35, config, 'claude:weekly'), result(5, 2, 0.4, -5));
+  assert.deepEqual(meter(local(12, 14), tuesday, 0.404), result(5, 2, 0.4));
+  assert.deepEqual(meter(local(12, 14), tuesday, 0.41), result(5, 2, 0.4, 1));
+  assert.deepEqual(meter(local(12, 14), tuesday, null), result(5, 2, 0.4));
+  assert.deepEqual(meter(local(15, 14), tuesday, 0), result(5, 0, 0));
+  assert.deepEqual(meter(local(11, 14), local(17, 19), 0.8), result(5, 4, 0.8));
+  assert.deepEqual(meter(local(14, 23), local(15, 6), 0), result(5, 0, 0));
+  assert.deepEqual(meter(local(14, 23), local(15, 11), 0), result(5, 0, 0));
+  assert.deepEqual(meter(local(14, 23), local(15, 12), 0.2), result(5, 1, 0.2));
+  assert.deepEqual(meter(local(15, 12), local(22, 12), 0.8), result(5, 4, 0.8));
+  assert.deepEqual(meter(local(12, 14), tuesday, 0.95, { ...config, weeklyQuotaDays: [2] }), result(1, 1, 1, -5));
+  assert.deepEqual(meter(local(15, 14), tuesday, 0.01, { ...config, weeklyQuotaDays: [2] }), result(1, 0, 0));
+  assert.deepEqual(meter(local(12, 14), tuesday, 0.7, { ...config, weeklyQuotaDays: [1, 2] }), result(2, 2, 1, -30));
+
+  const now = local(11, 14);
+  const week = 7 * 86400 * 1000;
+  for (const resetTime of [undefined, null, 'invalid', now.toISOString(), new Date(now - 1).toISOString(),
+    new Date(+now + week + 1).toISOString()]) {
+    assert.deepEqual(weeklyQuotaMeter({ id: 'gemini:weekly', fraction: 0.4, resetTime }, config, +now), result(5, null, null));
+  }
+  for (const id of ['gemini:5h', 'claude:5h']) assert.deepEqual(meter(now, tuesday, 0.4, config, id), result(0, null, null));
+  for (const segments of [2, 7, 14, 20]) {
+    assert.deepEqual(meter(now, tuesday, 0.4, { weeklyQuotaSegmentMode: 'custom', weeklyQuotaSegments: segments }),
+      result(segments, null, null));
+  }
+  assert.deepEqual(meter(now, tuesday, 0.4, { ...config, weeklyQuotaSegmentMode: 'off' }), result(0, null, null));
+});
+
+test('weekly quota day traversal survives a local midnight skipped by daylight saving', () => {
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+    import assert from 'node:assert/strict';
+    import { weeklyQuotaMeter } from './sidecars/gemini_chan/quota-format.mjs';
+    const local = (day, hour) => new Date(2018, 10, day, hour);
+    assert.equal(local(4, 0).getHours(), 1);
+    const meter = weeklyQuotaMeter({ id: 'gemini:weekly', fraction: 0.8, resetTime: local(5, 12).toISOString() },
+      { weeklyQuotaSegmentMode: 'schedule', weeklyQuotaDays: [6, 0, 1] }, +local(3, 19));
+    assert.equal(meter.futureActiveDays, 2);
+    assert.equal(meter.expected, 2 / 3);
+  `], { cwd: root, env: { ...process.env, TZ: 'America/Sao_Paulo' }, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('weekly quota settings, weekday labels and usage copy cover all five locales', () => {
+  assert.equal(normalizeLanguage('zh-CN'), 'zh');
+  const keys = ['Weekly quota segments', 'Off', 'Weekly days', 'Custom segments', 'Segments',
+    'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  for (const [locale, [weekdays, guide, singular, ahead, over]] of Object.entries({
+    en: ['MTWTFSS', 'Today’s floor: keep 43% for 3 more days', 'Today’s floor: keep 14% for 1 more day', 'Today +5%', 'Over −5%'],
+    'zh-CN': ['一二三四五六日', '今日底线：留 43% 给后续 3 天', '今日底线：留 14% 给后续 1 天', '今日余 +5%', '超支 −5%'],
+    'zh-TW': ['一二三四五六日', '今日底線：留 43% 給後續 3 天', '今日底線：留 14% 給後續 1 天', '今日餘 +5%', '超支 −5%'],
+    ja: ['月火水木金土日', '今日の目安：残り3日分に 43% を確保', '今日の目安：残り1日分に 14% を確保', '今日の余裕 +5%', '超過 −5%'],
+    th: ['จอพพศสอ', 'เป้าหมายวันนี้: คงโควตา 43% ไว้สำหรับอีก 3 วัน', 'เป้าหมายวันนี้: คงโควตา 14% ไว้สำหรับอีก 1 วัน', 'วันนี้เหลือโควตาเกินเป้า +5%', 'ใช้เกินเป้าหมาย −5%']
+  })) {
+    for (const key of keys) {
+      const translated = translate(locale, key);
+      assert.ok(translated);
+      assert.equal(translated === key, locale === 'en');
+    }
+    assert.equal(keys.slice(5, 12).map(key => translate(locale, key)[0]).join(''), weekdays);
+    assert.deepEqual(quotaMeterCopy({ expected: 3 / 7, futureActiveDays: 3, pace: 5 }, locale), { guide, status: ahead });
+    assert.deepEqual(quotaMeterCopy({ expected: 3 / 7, futureActiveDays: 3, pace: -5 }, locale), { guide, status: over });
+    assert.deepEqual(quotaMeterCopy({ expected: 1 / 7, futureActiveDays: 1, pace: null }, locale), { guide: singular, status: '' });
+    for (const expected of [null, 0]) {
+      assert.deepEqual(quotaMeterCopy({ expected, pace: null }, locale), { guide: '', status: '' });
+    }
+  }
 });
 
 test('sidecar cards and desktop rings sync independently in both directions', t => {
@@ -2831,6 +3119,10 @@ test('sidecar cards and desktop rings sync independently in both directions', t 
     assert.equal(state().settings.showBubble, false);
     assert.equal(setting({ key: 'showSidecarContextCard', value: false }).showContext, false);
     assert.equal(setting({ key: 'showSidecarQuotaCard', value: false }).settings.showQuota, false);
+    assert.deepEqual(setting({ key: 'weeklyQuotaDays', value: [0, 1, 1] }).display.weeklyQuotaDays, [1, 0]);
+    assert.equal(setting({ key: 'weeklyQuotaSegmentMode', value: 'custom' }).display.weeklyQuotaSegmentMode, 'custom');
+    assert.equal(setting({ key: 'weeklyQuotaSegments', value: 15 }).display.weeklyQuotaSegments, 15);
+    assert.equal(setting({ key: 'weeklyQuotaSegmentMode', value: 'invalid' }).status, 400);
     assert.equal(state().display.showContextRing, true);
     assert.equal(state().display.showQuotaRing, true);
     assert.deepEqual(readJson(unifiedConfigPath), state().display);
@@ -3236,7 +3528,7 @@ test('sidebar rotates silently, gates rapid hooks and acknowledges welcome and m
     const { hookStatePath } = await import('./scripts/runtime-paths.mjs');
     const state = routes.get('GET /api/state');
     const finish = routes.get('POST /api/action/finished');
-    const time = Date.now();
+    const time = new Date(2026, 11, 8, 15).getTime();
     Date.now = () => time + globalThis.advanceClock;
     const tool = (state, eventId) => writeJson(hookStatePath, {
       event: 'PreToolUse', eventId, state, turnId: 'turn', updatedAt: Date.now()
@@ -3288,7 +3580,7 @@ test('sidebar holds sweat, headpats and spin through polling, hook changes and l
 
     hook('idle', 'stopped', { event: 'Stop' });
     const pat = act({ action: 'pet' });
-    assert.equal(pat.state, 'petting');
+    assert.match(pat.state, /^(?:petting|pet_nuzzle)$/);
     assert.equal(tick(2400).oneShotToken, pat.oneShotToken);
     assert.equal(tick(2600).oneShotToken, pat.oneShotToken);
     hook('error', 'failed', { errorUntil: Date.now() + 3200 });
@@ -3839,8 +4131,13 @@ test('one sleeping tap keeps the nap, two quick taps wake and new work wakes ind
     const { hookStatePath } = await import('./scripts/runtime-paths.mjs');
     const state = routes.get('GET /api/state');
     const act = routes.get('POST /api/action');
+    const finish = routes.get('POST /api/action/finished');
+    const nap = () => {
+      const pose = state();
+      return pose.state === 'bedtime_blanket' ? finish({ token: pose.oneShotToken }) : pose;
+    };
     globalThis.advanceClock = 301_000;
-    assert.equal(state().state, 'sleeping');
+    assert.equal(nap().state, 'sleeping');
     const first = act({ action: 'pet' });
     assert.equal(first.state, 'sleeping');
     assert.equal(first.notice.action, 'sleeping');
@@ -3848,10 +4145,10 @@ test('one sleeping tap keeps the nap, two quick taps wake and new work wakes ind
     assert.equal(first.petCount, 0);
     globalThis.advanceClock += 100;
     const second = act({ action: 'pet' });
-    assert.equal(second.state, 'petting');
+    assert.match(second.state, /^(?:petting|pet_nuzzle)$/);
     assert.equal(second.petCount, 1);
     globalThis.advanceClock += 301_000;
-    assert.equal(state().state, 'sleeping');
+    assert.equal(nap().state, 'sleeping');
     act({ action: 'pet' });
     writeJson(hookStatePath, { state: 'thinking', event: 'PreInvocation', updatedAt: Date.now() });
     assert.equal(state().state, 'thinking');
@@ -3957,7 +4254,7 @@ test('sidebar renders desktop control and update preferences and wires their act
       textContent: '',
       title: '',
       dataset: {},
-      style: { setProperty() {} },
+      style: { setProperty(name, value) { this[name] = value; } },
       children: [],
       classList: {
         toggle(name, force) {
@@ -3970,7 +4267,7 @@ test('sidebar renders desktop control and update preferences and wires their act
       },
       addEventListener(name, callback) { events.set(name, callback); },
       removeEventListener(name) { events.delete(name); },
-      dispatch(name) { return events.get(name)?.(); },
+      dispatch(name, event) { return events.get(name)?.(event); },
       click() { return events.get('click')?.(); },
       focus() {},
       select() {},
@@ -3978,7 +4275,10 @@ test('sidebar renders desktop control and update preferences and wires their act
       setAttribute(name, value) { attrs.set(name, String(value)); },
       getAttribute(name) { return attrs.get(name) ?? null; },
       removeAttribute(name) { attrs.delete(name); },
-      toggleAttribute() {},
+      toggleAttribute(name, force) {
+        if (force) attrs.set(name, '');
+        else attrs.delete(name);
+      },
       pause() {},
       async play() {},
       remove() {
@@ -4030,9 +4330,18 @@ test('sidebar renders desktop control and update preferences and wires their act
     const fill = node('span');
     fill.className = 'fill';
     track.append(fill);
-    const reset = node('span');
-    reset.className = 'reset';
-    button.append(top, track, reset);
+    const meter = node('span');
+    const guide = node('span');
+    guide.className = 'quota-guide';
+    meter.append(track, guide);
+    const meta = node('span');
+    meta.className = 'quota-meta';
+    for (const className of ['reset', 'quota-pace']) {
+      const span = node('span');
+      span.className = className;
+      meta.append(span);
+    }
+    button.append(top, meter, meta);
     return { content: { firstElementChild: button } };
   }
 
@@ -4045,6 +4354,12 @@ test('sidebar renders desktop control and update preferences and wires their act
     if (!dom.has(id)) dom.set(id, node());
     return dom.get(id);
   };
+  const dayButtons = Array.from(html.matchAll(/data-day="(\d)" data-short="(\w+)"/g), ([, day, short]) => {
+    const button = node('button');
+    button.dataset = { day, short };
+    return button;
+  });
+  get('pref-weeklyQuotaDays').append(...dayButtons);
   const panel = { offsetParent: {}, getBoundingClientRect: () => ({ width: 320, height: 600 }) };
   const visibility = new EventTarget();
   const document = {
@@ -4071,8 +4386,11 @@ test('sidebar renders desktop control and update preferences and wires their act
     version: '1.0.4', releaseUrl: releaseFixture('v1.0.4').html_url,
     command: 'agy plugin install https://github.com/TheerasakPing/gemini-chan-antigravity-pet'
   };
+  const meterNow = +new Date(2026, 11, 9, 12);
+  const resetTime = new Date(2026, 11, 15, 20).toISOString();
   const snapshot = {
     state: 'idle',
+    availableSkins: [{ id: 'default', name: 'Default' }, { id: 'pajamas', name: 'Star Pajamas' }],
     pinned: null,
     petCount: 0,
     language: 'en',
@@ -4083,7 +4401,8 @@ test('sidebar renders desktop control and update preferences and wires their act
       showPet: true, showQuotaRing: true, showContextRing: true, alwaysOnTop: true,
       showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: true, checkUpdates: true,
       showBubble: true, quietBubbles: true, sfxEnabled: false,
-      side: 'left', scale: 1, contextRingMode: 'percent', quotaSelection: 'gemini:5h', language: 'en'
+      weeklyQuotaSegmentMode: 'schedule', weeklyQuotaDays: [1, 2, 3, 4, 5, 6, 0], weeklyQuotaSegments: 7,
+      side: 'left', scale: 1, skin: 'auto', contextRingMode: 'percent', quotaSelection: 'gemini:5h', language: 'en'
     },
     desktopPet: { active: false, hint: 'Could not start the desktop pet. Try again.', setupCommand: 'node setup-desktop.mjs' },
     quota: {
@@ -4100,6 +4419,7 @@ test('sidebar renders desktop control and update preferences and wires their act
   };
 
   const fetch = async (path, options) => {
+    if (path.startsWith('/assets/')) return new Response(null, { status: 404 });
     if (path === '/api/actions') return Response.json({ actions: [{ id: 'idle', label: 'Idle', group: 'work', frames: [] }], quoteBooks: {} });
     if (path === '/api/quota/selection') {
       const { id } = JSON.parse(options.body);
@@ -4121,13 +4441,18 @@ test('sidebar renders desktop control and update preferences and wires their act
       updateRequests.push(JSON.parse(options.body));
       snapshot.update = null;
     }
+    for (const row of snapshot.quota.groups[0].rows) {
+      row.meter = weeklyQuotaMeter({ ...row, resetTime }, snapshot.display, meterNow);
+    }
     return Response.json(snapshot);
   };
 
   const browserScript = readFileSync(join(root, 'sidecars/gemini_chan/app.js'), 'utf8').replace(/^import .+;$/gm, '');
   runInNewContext(browserScript, {
+    createLruCache,
     actionLabel, contextTooltip, normalizeLanguage, t: translate, createQuotePicker, createSoundPlayer, createQuoteThrottle,
     contextReadouts, contextTokenCount, renderContextBreakdown,
+    normalizeWeeklyQuotaDays, normalizeWeeklyQuotaSegments, quotaMeterCopy, renderQuotaMeter,
     document, window: { fetch, sidecar: {}, addEventListener() {} }, performance,
     navigator: { clipboard: { async writeText(value) {
       if (!clipboardWorks) throw new Error('Clipboard unavailable');
@@ -4142,6 +4467,17 @@ test('sidebar renders desktop control and update preferences and wires their act
   });
   const flush = () => new Promise(resolve => setImmediate(resolve));
   await flush();
+
+  const outfit = get('pref-skin');
+  assert.deepEqual(outfit.children.map(option => [option.value, option.textContent]), [
+    ['auto', 'Auto · Follow Routine'], ['default', 'Default'], ['pajamas', 'Star Pajamas']
+  ]);
+  assert.equal(outfit.value, 'auto');
+  outfit.value = 'pajamas';
+  outfit.dispatch('change');
+  await flush();
+  assert.deepEqual(presentations.at(-1), { key: 'skin', value: 'pajamas' });
+  assert.equal(outfit.value, 'pajamas');
 
   const toggle = get('pref-showSidecarDesktopControls');
   assert.equal(toggle.checked, true);
@@ -4215,7 +4551,94 @@ test('sidebar renders desktop control and update preferences and wires their act
     await flush();
     assert.deepEqual(presentations.at(-1), { key: 'edgeInset', value: 48 });
   });
-  await t.test('update banner, actions, and manual status render in four languages', async () => {
+
+  await t.test('weekly settings preserve number drafts, sync weekdays and never clear the last day', async () => {
+    const input = get('pref-weeklyQuotaSegments');
+    const mode = get('pref-weeklyQuotaSegmentMode');
+    const days = get('pref-weeklyQuotaDays');
+    const countRow = get('weekly-segment-count');
+    const [weekly, short] = get('pools').children[0].children.slice(1);
+    const guide = weekly.querySelector('.quota-guide');
+    const pace = weekly.querySelector('.quota-pace');
+    const track = weekly.querySelector('.track');
+    assert.deepEqual(dayButtons.map(button => Number(button.dataset.day)), [1, 2, 3, 4, 5, 6, 0]);
+    assert.equal(dayButtons.map(button => button.textContent).join(''), 'MTWTFSS');
+    assert.equal(days.hidden, false);
+    assert.equal(countRow.hidden, true);
+    assert.equal(guide.title, 'Today’s floor: keep 86% for 6 more days');
+    assert.equal(guide.hidden, false);
+    assert.equal(guide.style['--quota-expected'], 6 / 7 * 100 + '%');
+    assert.equal(pace.hidden, false);
+    assert.equal(pace.textContent, 'Today +4%');
+    assert.equal(track.getAttribute('data-segmented'), '');
+    assert.equal(track.style['--quota-gap-half'], '1px');
+    assert.equal(short.querySelector('.track').getAttribute('data-segmented'), null);
+
+    for (const button of dayButtons.slice(1)) button.click();
+    assert.equal(dayButtons[0].getAttribute('aria-disabled'), 'true');
+    dayButtons[0].click();
+    await flush();
+    assert.deepEqual(presentations.at(-1), { key: 'weeklyQuotaDays', value: [1] });
+    assert.deepEqual(snapshot.display.weeklyQuotaDays, [1]);
+    assert.equal(track.getAttribute('data-segmented'), null);
+    assert.equal(guide.hidden, true);
+    assert.equal(pace.textContent, 'Over −10%');
+    dayButtons[6].click();
+    await flush();
+    assert.deepEqual(presentations.at(-1), { key: 'weeklyQuotaDays', value: [1, 0] });
+
+    mode.value = 'custom';
+    mode.dispatch('change');
+    assert.equal(days.hidden, true);
+    assert.equal(countRow.hidden, false);
+    await flush();
+    assert.equal(input.value, '7');
+    assert.equal(guide.hidden, true);
+    input.value = '21.1';
+    input.valueAsNumber = 21.1;
+    input.dispatch('input');
+    get('pref-showDockIcon').dispatch('change');
+    await flush();
+    assert.equal(input.value, '21.1');
+    const count = presentations.length;
+    input.dispatch('change');
+    input.dispatch('blur');
+    await flush();
+    assert.equal(presentations.length, count + 1);
+    assert.deepEqual(presentations.at(-1), { key: 'weeklyQuotaSegments', value: 20 });
+    assert.equal(input.value, '20');
+    assert.equal(track.style['--quota-gap-half'], '0.5px');
+    assert.equal(weekly.querySelector('.fill').style.width, '90%');
+    assert.equal(guide.hidden, true);
+    assert.equal(pace.hidden, true);
+
+    input.value = '';
+    input.valueAsNumber = NaN;
+    input.dispatch('input');
+    let prevented = false;
+    input.dispatch('keydown', { key: 'Enter', preventDefault() { prevented = true; } });
+    await flush();
+    assert.equal(prevented, true);
+    assert.deepEqual(presentations.at(-1), { key: 'weeklyQuotaSegments', value: 7 });
+    assert.equal(guide.hidden, true);
+    mode.value = 'off';
+    mode.dispatch('change');
+    assert.equal(countRow.hidden, true);
+    await flush();
+    assert.equal(track.getAttribute('data-segmented'), null);
+    assert.equal(guide.hidden, true);
+    assert.equal(pace.hidden, true);
+    mode.value = 'schedule';
+    mode.dispatch('change');
+    await flush();
+    assert.equal(days.hidden, false);
+    assert.equal(countRow.hidden, true);
+    assert.equal(track.getAttribute('data-segmented'), '');
+    assert.equal(guide.hidden, true);
+    assert.equal(pace.hidden, false);
+  });
+
+  await t.test('update banner, actions, and manual status render in five languages', async () => {
     assert.match(html, /<section id="update-banner"[^>]+hidden>/);
     assert.match(html, /id="update-release"[^>]+target="_blank"[^>]+rel="noopener noreferrer"/);
     assert.match(html, /<legend data-text="Sidebar">[\s\S]*?id="pref-checkUpdates"[\s\S]*?id="update-now"/);
@@ -4228,11 +4651,11 @@ test('sidebar renders desktop control and update preferences and wires their act
     assert.equal(get('update-command').hidden, false);
     assert.equal(get('update-command').value, update.command);
 
-    const switchLabel = ['Check for updates', '检查新版本', '檢查新版本', 'アップデート確認'];
-    const manualLabel = ['Check now', '立即检查', '立即檢查', '今すぐ確認'];
-    const available = ['New version 1.0.4', '发现新版本 1.0.4', '發現新版本 1.0.4', '新バージョン 1.0.4'];
-    const latest = ['You’re up to date.', '已是最新版本。', '已是最新版本。', '最新版です。'];
-    const failure = ['Update check failed.', '检查失败。', '檢查失敗。', 'アップデートを確認できませんでした。'];
+    const switchLabel = ['Check for updates', '检查新版本', '檢查新版本', 'アップデート確認', thaiCopy['Check for updates']];
+    const manualLabel = ['Check now', '立即检查', '立即檢查', '今すぐ確認', thaiCopy['Check now']];
+    const available = ['New version 1.0.4', '发现新版本 1.0.4', '發現新版本 1.0.4', '新バージョン 1.0.4', thaiCopy['New version {version}'].replace('{version}', '1.0.4')];
+    const latest = ['You’re up to date.', '已是最新版本。', '已是最新版本。', '最新版です。', thaiCopy['You’re up to date.']];
+    const failure = ['Update check failed.', '检查失败。', '檢查失敗。', 'アップデートを確認できませんでした。', thaiCopy['Update check failed.']];
     for (const [index, lang] of Object.keys(languages).entries()) {
       get('pref-language').value = lang;
       get('pref-language').dispatch('change');
@@ -4422,12 +4845,14 @@ test('sidecar update routes keep checks anonymous, respect the persisted switch,
     assert.equal(state().display.checkUpdates, false);
     assert.equal(state().update, null);
     assert.equal(setting({ key: 'checkUpdates', value: 'true' }).status, 400);
+    const [major, minor, patch] = readJson('./plugin.json').version.split('.').map(Number);
+    const nextVersion = [major, minor, patch + 1].join('.');
     globalThis.mockRelease = {
-      tag_name: 'v1.1.1',
-      html_url: 'https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet/releases/tag/v1.1.1',
+      tag_name: 'v' + nextVersion,
+      html_url: 'https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet/releases/tag/v' + nextVersion,
       draft: false, prerelease: false
     };
-    assert.deepEqual(await (await check()).json(), { status: 'available', version: '1.1.1' });
+    assert.deepEqual(await (await check()).json(), { status: 'available', version: nextVersion });
     assert.equal(state().update, null);
     assert.equal(releaseRequests.length, 1);
     const [{ url, options }] = releaseRequests;
@@ -4440,11 +4865,11 @@ test('sidecar update routes keep checks anonymous, respect the persisted switch,
     const enabled = setting({ key: 'checkUpdates', value: true });
     assert.equal(readJson(configPath).checkUpdates, true);
     assert.deepEqual(enabled.update, {
-      version: '1.1.1', releaseUrl: mockRelease.html_url,
+      version: nextVersion, releaseUrl: mockRelease.html_url,
       command: 'git pull; if ($LASTEXITCODE -eq 0) { powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\install.ps1 }'
     });
     assert.equal(releaseRequests.length, 1);
-    assert.equal(dismiss({ version: '1.1.1' }).update, null);
+    assert.equal(dismiss({ version: nextVersion }).update, null);
     assert.equal(state().update, null);
     globalThis.releaseStatus = 302;
     assert.deepEqual(await (await check()).json(), { status: 'failed' });
@@ -4751,14 +5176,14 @@ test('3-state ring display supports always/click/hidden, two-way syncs booleans,
   }
 });
 
-test('desktop controls and their new hints have four-language copy', () => {
+test('desktop controls and their new hints have five-language copy', () => {
   for (const key of [
     'Ignore Reduced Motion', 'Edge Inset', 'Show Dock Icon', 'Show Taskbar Icon', 'Show Dock / Taskbar Icon',
     'Always Show', 'Click to Show', 'Hide', 'Reset Desktop Positions',
     'Click to pet & toggle rings · Drag to move · Right-click for actions'
   ]) {
     assert.equal(translate('en', key), key);
-    for (const language of ['zh', 'zh-TW', 'ja']) assert.notEqual(translate(language, key), key, language);
+    for (const language of ['zh', 'zh-TW', 'ja', 'th']) assert.notEqual(translate(language, key), key, language);
   }
 });
 
@@ -4916,20 +5341,135 @@ test('each overlay receives its own input shape, even while another is dragged o
   assert.deepEqual(windows[2].ignored, [true, false]);
 });
 
-test('Windows overlay menus take focus and release it when the native popup dismisses', () => {
+test('Windows overlay menus restore the taskbar icon only if it is still enabled on dismiss', () => {
   const calls = [];
   let dismiss;
   const window = {
-    isDestroyed: () => false, setFocusable: value => calls.push(value), focus: () => calls.push('focus')
+    isDestroyed: () => false, setFocusable: value => calls.push(value), focus: () => calls.push('focus'),
+    setSkipTaskbar: value => calls.push(['skipTaskbar', value])
   };
   const menu = { popup(options) { assert.equal(options.window, window); dismiss = options.callback; } };
-  popupOverlayMenu(menu, window, () => calls.push('closed'), 'win32');
+  let taskbarIcon = true;
+  const showTaskbarIcon = () => taskbarIcon;
+  const onClose = () => calls.push('closed');
+  popupOverlayMenu(menu, window, onClose, 'win32', { showTaskbarIcon });
   assert.deepEqual(calls, [true, 'focus']);
   dismiss();
+  assert.deepEqual(calls, [true, 'focus', false, ['skipTaskbar', false], 'closed']);
+  calls.length = 0;
+  popupOverlayMenu(menu, window, onClose, 'win32', { showTaskbarIcon });
+  assert.deepEqual(calls, [true, 'focus']);
+  taskbarIcon = false;
+  dismiss();
   assert.deepEqual(calls, [true, 'focus', false, 'closed']);
-  popupOverlayMenu(menu, window, () => calls.push('closed'), 'darwin');
+
+  popupOverlayMenu(menu, window, onClose, 'darwin');
   dismiss();
   assert.deepEqual(calls.slice(-2), ['closed', 'closed']);
+
+  calls.length = 0;
+  const position = { x: 25, y: 40 };
+  const tray = { popUpContextMenu: (...args) => calls.push(args) };
+  popupOverlayMenu(menu, window, onClose, 'win32', {
+    showTaskbarIcon, tray, position
+  });
+  assert.deepEqual(calls, [[menu, position], 'closed']);
+});
+
+test('desktop logger skips multiply linked files without appending or rotating', t => {
+  const { runtime } = bridge(t);
+  const log = join(runtime, 'desktop.log');
+  const original = join(runtime, 'original');
+  writeFileSync(original, 'keep original');
+  linkSync(original, log);
+  createLogger(log)('must not append');
+  assert.equal(readFileSync(original, 'utf8'), 'keep original');
+  const large = 'x'.repeat(512 * 1024);
+  writeFileSync(original, large);
+  for (const platform of ['darwin', 'win32']) {
+    createLogger(log, platform)('must not truncate');
+    assert.equal(readFileSync(original, 'utf8'), large);
+  }
+});
+
+test('Windows log rotation verifies the reopened file before truncation', t => {
+  const { runtime } = bridge(t);
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import { join } from 'node:path';
+    import { syncBuiltinESMExports } from 'node:module';
+    const log = join(${JSON.stringify(runtime)}, 'desktop.log');
+    const sentinel = log + '.sentinel';
+    const original = 'x'.repeat(512 * 1024);
+    fs.writeFileSync(log, original);
+    fs.writeFileSync(sentinel, 'keep original');
+    const open = fs.openSync;
+    let swapped = false;
+    fs.openSync = (path, flags, mode) => {
+      if (path === log && typeof flags === 'number' && !(flags & fs.constants.O_APPEND)) {
+        assert.equal(flags & fs.constants.O_TRUNC, 0, 'opening must not truncate');
+        assert.equal(flags & fs.constants.O_CREAT, 0, 'rotation must not create a replacement');
+        swapped = true;
+        return open(sentinel, flags, mode);
+      }
+      return open(path, flags, mode);
+    };
+    syncBuiltinESMExports();
+    const { createLogger } = await import('./desktop/logger.mjs');
+    createLogger(log, 'win32')('leave both files alone');
+    assert.ok(swapped);
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), 'keep original');
+    assert.equal(fs.readFileSync(log, 'utf8'), original);
+    fs.openSync = open;
+    syncBuiltinESMExports();
+    const write = createLogger(log, 'win32');
+    write('first entry after rotation');
+    write('second entry after rotation');
+    const written = fs.readFileSync(log, 'utf8');
+    assert.ok(written.length < 200 && !written.includes('\\0'));
+    assert.match(written, /first entry after rotation\\n.*second entry after rotation/);
+  `], { cwd: root, encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('Windows atomic writes retry transient rename errors and stop after bounded backoff', t => {
+  const { runtime } = bridge(t);
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import { join } from 'node:path';
+    import { syncBuiltinESMExports } from 'node:module';
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const directory = ${JSON.stringify(runtime)};
+    const target = join(directory, 'data');
+    const rename = fs.renameSync;
+    let errors = ['EACCES', 'EPERM', 'EBUSY'];
+    let attempts = 0;
+    const waits = [];
+    Atomics.wait = (_array, _index, _value, ms) => waits.push(ms);
+    fs.renameSync = (source, destination) => {
+      const code = errors[attempts++];
+      if (code) throw Object.assign(new Error(code), { code });
+      rename(source, destination);
+    };
+    syncBuiltinESMExports();
+    const { writeAtomic } = await import('./scripts/runtime-paths.mjs');
+    writeAtomic(target, 'new state');
+    assert.equal(attempts, 4);
+    assert.deepEqual(waits.splice(0), [5, 10, 15]);
+    assert.equal(fs.readFileSync(target, 'utf8'), 'new state');
+    attempts = 0;
+    errors = Array(8).fill('EBUSY');
+    assert.throws(() => writeAtomic(target, 'failed replacement'), { code: 'EBUSY' });
+    assert.equal(attempts, 6);
+    assert.deepEqual(waits, [5, 10, 15, 20, 25]);
+    assert.equal(fs.readFileSync(target, 'utf8'), 'new state');
+    assert.deepEqual(fs.readdirSync(directory), ['data']);
+  `], { cwd: root, encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test('quota fallback does not run on generic CLI failures or malformed output', async () => {
@@ -4992,17 +5532,30 @@ test('video silhouette leaves the transparent space above and between the ears o
   assert.equal(hit(190, 96), true);
 });
 
-function runDesktopMain(t, config, scenario, firstLoads = {}) {
+function runDesktopMain(t, config, scenario, firstLoads = {}, beforeImport = '') {
   const { runtime } = bridge(t);
   const electron = `
     import { EventEmitter } from 'node:events';
     export const app = Object.assign(new EventEmitter(), {
       commandLine: { appendSwitch() {} }, requestSingleInstanceLock: () => true,
-      whenReady: async () => {}, quit() {
+      whenReady: async () => { app.ready = true; }, quit() {
         if (this.quitting) return;
         this.quitting = true;
         this.emit('before-quit');
       }, exit(code) { process.exit(code); }
+    });
+    const createProtocol = () => ({
+      handlers: new Map(),
+      handle(scheme, handler) {
+        if (!app.ready) throw new Error('Handler registered before ready');
+        this.handlers.set(scheme, handler);
+      }
+    });
+    export const protocol = Object.assign(createProtocol(), {
+      registerSchemesAsPrivileged(schemes) {
+        if (app.ready) throw new Error('Scheme registered after ready');
+        this.schemes = schemes;
+      }
     });
     const handlers = new Map();
     export const ipcMain = Object.assign(new EventEmitter(), { handle: (name, handler) => handlers.set(name, handler) });
@@ -5027,7 +5580,8 @@ function runDesktopMain(t, config, scenario, firstLoads = {}) {
         this.messages = new Map();
         this.webContents = Object.assign(new EventEmitter(), {
           isCrashed: () => Boolean(this.crashed), setWindowOpenHandler() {}, setZoomFactor: scale => { this.scale = scale; },
-          send: (name, value) => { this.messages.set(name, value); }, mainFrame: {}
+          send: (name, value) => { this.messages.set(name, value); }, mainFrame: {},
+          session: { protocol: createProtocol() }
         });
         this.event = { sender: this.webContents, senderFrame: this.webContents.mainFrame };
       }
@@ -5035,6 +5589,7 @@ function runDesktopMain(t, config, scenario, firstLoads = {}) {
       invoke(name, ...args) { return handlers.get('pet:' + name)(this.event, ...args); }
       async loadFile() {
         this.loads++;
+        if (this.loads === 1) this.protocolsOnFirstLoad = new Set(this.webContents.session.protocol.handlers.keys());
         if (this.failLoads || this.loads <= this.startupFailures) throw new Error('mock navigation failure');
         this.crashed = false;
         this.invoke('init');
@@ -5060,7 +5615,10 @@ function runDesktopMain(t, config, scenario, firstLoads = {}) {
     export const Menu = { buildFromTemplate: items => ({ items,
       popup({ callback } = {}) { Menu.shown = items; callback?.(); }
     }) };
-    export const globalShortcut = { register: () => true, unregisterAll() {} };
+    export const globalShortcut = {
+      register(_shortcut, callback) { this.toggle = callback; return true; },
+      unregisterAll() {}
+    };
     export const nativeImage = { createFromPath: () => ({ resize: () => ({}) }) };
   `;
   const electronUrl = 'data:text/javascript,' + encodeURIComponent(electron);
@@ -5084,8 +5642,8 @@ function runDesktopMain(t, config, scenario, firstLoads = {}) {
     import { setTimeout as delay } from 'node:timers/promises';
     Object.defineProperty(process, 'platform', { value: 'linux' });
     register(${JSON.stringify('data:text/javascript,' + encodeURIComponent(loader))});
-    const { app, Menu, windows, screen } = await import('electron');
-    const { setUnifiedConfig, readUnifiedConfig, writeJson, readJson, desktopToyPath, desktopPidPath } =
+    const { app, Menu, windows, screen, globalShortcut, protocol } = await import('electron');
+    const { setUnifiedConfig, readUnifiedConfig, writeJson, readJson, desktopToyPath, desktopPidPath, unifiedConfigPath } =
       await import('./scripts/runtime-paths.mjs');
     assert.ok(setUnifiedConfig(${JSON.stringify(config)}));
     const eventually = async condition => {
@@ -5095,6 +5653,7 @@ function runDesktopMain(t, config, scenario, firstLoads = {}) {
       }
       assert.fail('Expected desktop event did not arrive');
     };
+    ${beforeImport}
     await import('./desktop/main.mjs');
     await eventually(() => readJson(desktopPidPath));
     const cat = windows.get('character'), quota = windows.get('quota'), context = windows.get('context');
@@ -5130,6 +5689,218 @@ test('feather gets cursor positions with native Wayland input in one-window and 
     await eventually(() => quota.visible && context.visible);
     await verify({ x: 640, y: 550 });
   `);
+});
+
+test('hidden overlays slow feather polling, apply external config and send fresh state on every restore', t => {
+  runDesktopMain(t, { showQuotaRing: false, showContextRing: false }, `
+    writeJson(desktopToyPath, { id: 'feather-hidden', kind: 'feather', requestedAt: Date.now() });
+    await eventually(() => cat.messages.has('pet:cursor'));
+    assert.equal(interval, 15);
+    const action = cat.messages.get('pet:update').action.id;
+    globalShortcut.toggle();
+    assert.equal(cat.visible, false);
+    assert.equal(interval, 250);
+    const reads = screen.reads;
+    await delay(35);
+    assert.equal(screen.reads, reads);
+    cat.messages.delete('pet:update');
+    globalShortcut.toggle();
+    assert.equal(cat.messages.get('pet:update').action.id, action);
+    assert.equal(cat.messages.get('pet:update').overlayRestored, true);
+
+    globalShortcut.toggle();
+    const config = readJson(unifiedConfigPath);
+    writeJson(unifiedConfigPath, { ...config, scale: 0.8 });
+    await eventually(() => cat.scale === 0.8);
+    assert.equal(cat.visible, false);
+    assert.equal(interval, 250);
+  `, {}, `
+    let interval;
+    const schedule = globalThis.setInterval;
+    globalThis.setInterval = (callback, ms, ...args) => {
+      if (callback.name === 'pollInput') interval = ms;
+      return schedule(callback, ms, ...args);
+    };
+  `);
+});
+
+test('desktop quota overlay receives weekly readings and follows external segment settings', t => {
+  runDesktopMain(t, { showQuotaRing: true }, `
+    const initial = quota.invoke('init');
+    assert.equal(initial.weeklyQuotaSegmentMode, 'schedule');
+    assert.deepEqual(initial.weeklyQuotaDays, [1, 2, 3, 4, 5, 6, 0]);
+    assert.equal(initial.quotaSelection, 'gemini:5h');
+    assert.equal(initial.quotaResetTime, resetTime);
+    assert.equal(initial.weeklyQuotaSegments, 7);
+    assert.deepEqual(initial.quotaRows.map(row => [row.id, row.fraction, row.resetTime]), [
+      ['gemini:weekly', 0.832, resetTime],
+      ['gemini:5h', 0.37, resetTime]
+    ]);
+    assert.ok(setUnifiedConfig({ weeklyQuotaSegments: 14, weeklyQuotaSegmentMode: 'custom', quotaSelection: 'gemini:weekly' }));
+    await eventually(() => quota.messages.get('pet:update')?.weeklyQuotaSegments === 14);
+    assert.equal(quota.messages.get('pet:update').weeklyQuotaSegmentMode, 'custom');
+    assert.equal(quota.messages.get('pet:update').quotaSelection, 'gemini:weekly');
+    assert.ok(setUnifiedConfig({ weeklyQuotaDays: [3, 1, 3], weeklyQuotaSegmentMode: 'schedule' }));
+    await eventually(() => quota.messages.get('pet:update')?.weeklyQuotaSegmentMode === 'schedule');
+    assert.deepEqual(quota.messages.get('pet:update').weeklyQuotaDays, [1, 3]);
+    assert.ok(setUnifiedConfig({ weeklyQuotaSegmentMode: 'off' }));
+    await eventually(() => quota.messages.get('pet:update')?.weeklyQuotaSegmentMode === 'off');
+  `, {}, `
+    const now = Date.now();
+    const resetTime = new Date(now + 3 * 86400 * 1000).toISOString();
+    const { dirname, join } = await import('node:path');
+    writeJson(join(dirname(unifiedConfigPath), 'quota-snapshot.json'), {
+      quota: {
+        available: true, windows: {
+          geminiWeekly: { fraction: 0.832, resetTime },
+          gemini5h: { fraction: 0.37, resetTime }
+        }
+      },
+      updatedAt: now, quotaUpdatedAt: now
+    });
+  `);
+});
+
+test('desktop quota SVG masks both arcs and places the guide on the matching radial cut', () => {
+  const html = readFileSync(join(root, 'desktop/index.html'), 'utf8');
+  const ring = html.slice(html.indexOf('id="quota-ring"'), html.indexOf('id="context-ring"'));
+  assert.match(ring, /<mask id="quota-ring-mask" maskUnits="userSpaceOnUse"/);
+  assert.match(ring, /<g class="quota-ring-arcs">\s*<circle class="quota-track"[^>]*><\/circle>\s*<circle class="quota-progress"/);
+  assert.match(ring, /<line class="quota-ring-guide"[^>]* hidden>/);
+  const element = () => ({
+    attrs: new Map(),
+    querySelector: () => ({}),
+    setAttribute(key, value) { this.attrs.set(key, String(value)); },
+    removeAttribute(key) { this.attrs.delete(key); },
+    toggleAttribute(key, value) { if (value) this.setAttribute(key, ''); else this.removeAttribute(key); }
+  });
+  const quotaRingArcs = element(), quotaRingCuts = element(), quotaRingGuide = element();
+  const source = readFileSync(join(root, 'desktop/renderer.js'), 'utf8');
+  const renderRing = source.slice(source.indexOf('function renderQuotaRing('), source.indexOf('function renderContextRing('));
+  const now = +new Date(2026, 11, 9, 12);
+  const state = {
+    language: 'en', quotaSelection: 'gemini:weekly', quotaResetTime: new Date(2026, 11, 14, 20).toISOString(),
+    weeklyQuotaSegmentMode: 'schedule', weeklyQuotaDays: [1, 2, 3, 4, 5]
+  };
+  const render = runInNewContext(`let quotaRingSegments; ${renderRing}; renderQuotaRing`, {
+    state, quotaRingArcs, quotaRingCuts, quotaRingGuide, quotaValue: {}, quotaLabel: {},
+    quotaRing: element(), quotaProgress: element(), formatPercent, quotaMeterCopy,
+    label: (key, values) => translate('en', key, values), quotaName: (_lang, name) => name,
+    weeklyQuotaMeter: (pool, config) => weeklyQuotaMeter(pool, config, now)
+  });
+  render(true, 0.75, 'Gemini Weekly');
+  assert.equal(quotaRingArcs.attrs.get('mask'), 'url(#quota-ring-mask)');
+  assert.match(quotaRingCuts.attrs.get('d'), /^M20 6 L20 1/);
+  assert.equal(quotaRingCuts.attrs.get('d').match(/M/g).length, 5);
+  assert.equal(quotaRingCuts.attrs.get('stroke-width'), '1.35');
+  assert.equal(quotaRingGuide.attrs.has('hidden'), false);
+  assert.equal(quotaRingGuide.attrs.get('transform'), 'rotate(216 20 20)');
+
+  state.quotaResetTime = new Date(2026, 11, 9, 19).toISOString();
+  render(true, 0.2);
+  assert.equal(quotaRingGuide.attrs.has('hidden'), true);
+  assert.equal(quotaRingArcs.attrs.has('mask'), true);
+  state.weeklyQuotaDays = [3];
+  render(true, 0.2);
+  assert.equal(quotaRingArcs.attrs.has('mask'), false);
+  state.weeklyQuotaSegmentMode = 'custom';
+  state.weeklyQuotaSegments = 20;
+  render(true, 0.2);
+  assert.equal(quotaRingCuts.attrs.get('d').match(/M/g).length, 20);
+  assert.equal(quotaRingCuts.attrs.get('stroke-width'), '.75');
+  assert.equal(quotaRingGuide.attrs.has('hidden'), true);
+  state.quotaSelection = 'claude:5h';
+  render(true, 0.2);
+  assert.equal(quotaRingArcs.attrs.has('mask'), false);
+  assert.equal(quotaRingGuide.attrs.has('hidden'), true);
+  state.quotaSelection = 'claude:weekly';
+  state.weeklyQuotaSegmentMode = 'off';
+  render(true, 0.2);
+  assert.equal(quotaRingArcs.attrs.has('mask'), false);
+  assert.equal(quotaRingGuide.attrs.has('hidden'), true);
+});
+
+test('desktop renderer idles on WebM, keeps one rAF through landing and resyncs on restore', async () => {
+  const pending = new Map();
+  const handlers = new Map();
+  const elements = new Map();
+  const makeElement = () => ({
+    querySelector: makeElement, querySelectorAll: () => [], addEventListener() {},
+    setAttribute() {}, toggleAttribute() {}, dataset: {}, classList: { contains: () => false },
+    style: { removeProperty() {} }, getBoundingClientRect: () => ({})
+  });
+  const media = [];
+  let transformWrites = 0;
+  let nextId = 0;
+  const document = {
+    hidden: false, documentElement: makeElement(), body: makeElement(),
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, makeElement());
+      return elements.get(id);
+    },
+    addEventListener: (event, handler) => handlers.set(event, handler)
+  };
+  Object.defineProperty(document.getElementById('frames').style, 'transform', {
+    set() { transformWrites++; }
+  });
+  const source = readFileSync(join(root, 'desktop/renderer.js'), 'utf8').replace(/^import .+;$/gm, '')
+    .replace('void init();', `role = 'character';
+      ({ render, ensureTick, press: () => {
+        press = { id: 1, at: 0, element: character };
+      } });`);
+  const renderer = runInNewContext(source, {
+    window: { addEventListener() {}, pet: { setHitRegions() {}, finishDrag: async () => true } },
+    document, clearTimeout, performance: { now: () => 20 }, getComputedStyle: () => ({ borderTopLeftRadius: '0' }),
+    requestAnimationFrame: callback => { pending.set(++nextId, callback); return nextId; },
+    cancelAnimationFrame: id => pending.delete(id),
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    ResizeObserver: class { observe() {} },
+    createVideoSlots: () => ({ hasVideo: true, load() {}, sync: (...args) => media.push(args) }),
+    createToyRenderer: () => ({ render() {}, draw: () => 0 }),
+    createLruCache, createQuoteThrottle: () => ({ reset() {}, discardPending() {} }),
+    bindRingPopover: () => ({}), createSoundPlayer: () => ({}),
+    measureVisibleHitRegions: () => [], characterHitRegions: () => [],
+    t: (_language, label) => label
+  });
+  const idle = { showPet: true, side: 'left', language: 'en', action: { id: 'idle', video: 'idle.webm' } };
+  renderer.render(idle);
+  assert.equal(pending.size, 0);
+  await handlers.get('pointerup')({ pointerId: 1, screenX: 0, screenY: 0 });
+  assert.equal(pending.size, 0);
+  renderer.press();
+  await handlers.get('pointerup')({ pointerId: 1, screenX: 0, screenY: 0 });
+  renderer.ensureTick();
+  assert.equal(pending.size, 1);
+  let now = 20;
+  while (pending.size && now < 3000) {
+    assert.equal(pending.size, 1);
+    const [[id, next]] = pending;
+    pending.delete(id);
+    next(now += 16);
+  }
+  assert.equal(pending.size, 0);
+  assert.ok(transformWrites > 1);
+
+  document.hidden = true;
+  handlers.get('visibilitychange')();
+  document.hidden = false;
+  renderer.render({ ...idle, toy: 'feather' });
+  const [[id, next]] = pending;
+  pending.delete(id);
+  next(now += 16);
+  const writes = transformWrites;
+  const [[nextFrameId, nextFrame]] = pending;
+  pending.delete(nextFrameId);
+  nextFrame(now += 16);
+  assert.equal(transformWrites, writes);
+  document.hidden = true;
+  handlers.get('visibilitychange')();
+  assert.equal(pending.size, 0);
+  assert.deepEqual(media.at(-1), [false, true]);
+  document.hidden = false;
+  renderer.render({ ...idle, toy: 'feather', overlayRestored: true });
+  assert.deepEqual(media.at(-1), [true, true]);
+  assert.equal(pending.size, 1);
 });
 
 test('desktop display events separate clamped rings and restore saved positions when the display returns', t => {
@@ -5433,4 +6204,302 @@ test('failed initial window loads share the two reloads and leave healthy overla
     await eventually(() => app.quitting);
     assert.equal(context.loads, 3);
   `, { quota: 3, context: 1 });
+});
+
+test('LRU reads refresh recency and evictions release replaced, deleted and cleared values', () => {
+  const evicted = [];
+  const cache = createLruCache(2, (value, key) => evicted.push([key, value]));
+  cache.set('a', 1);
+  cache.set('b', 2);
+  assert.equal(cache.get('a'), 1);
+  cache.set('c', 3);
+  assert.equal(cache.get('b'), undefined);
+  cache.set('a', 4);
+  cache.set('a', 4);
+  assert.equal(cache.delete('c'), true);
+  cache.clear();
+  assert.equal(cache.size, 0);
+  assert.deepEqual(evicted, [['b', 2], ['a', 1], ['c', 3], ['a', 4]]);
+});
+
+test('sidecar image cache retries failures and revokes evicted URLs; video cache holds eight blobs', t => {
+  runSidecarTest(t, `
+    const { Script } = await import('node:vm');
+    const response = routes.get('GET /app.js')();
+    const bundle = await response.text();
+    const revocations = [];
+    const requests = [];
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    let failImage;
+    const staleFailure = new Promise(resolve => { failImage = resolve; });
+    const context = {
+      window: { sidecar: {}, fetch: async path => {
+        requests.push(path);
+        if (path.endsWith('pending.png')) await pending;
+        const attempt = requests.filter(request => request === path).length;
+        if (path.endsWith('retry.png') && attempt === 1) return new Response(null, { status: 503 });
+        if (path.endsWith('stale.png') && attempt === 1) {
+          await staleFailure;
+          throw new Error('Image request failed');
+        }
+        return new Response(path);
+      } },
+      document: {
+        querySelector() {},
+        getElementById: () => ({ children: [], querySelector: () => ({ cloneNode() {} }), addEventListener() {} }),
+        addEventListener() {}
+      },
+      setTimeout, clearTimeout, performance,
+      location: { search: '' }, URLSearchParams, AbortController,
+      matchMedia: () => ({}), URL: {
+        createObjectURL: blob => 'mock:' + blob.size,
+        revokeObjectURL: url => revocations.push(url)
+      }
+    };
+    const app = new Script(bundle.replace('void start();', 'globalThis.app = { spriteUrl, videoBlob, imageCache };'));
+    app.runInNewContext(context);
+    const { spriteUrl, videoBlob, imageCache } = context.app;
+    const evicted = spriteUrl('/packs/skins/night/pending.png');
+    for (let i = 0; i < 12; i++) await spriteUrl('img_' + i + '.png');
+    assert.equal(imageCache.size, 12);
+    assert.deepEqual(revocations, []);
+    release();
+    const url = await evicted;
+    assert.deepEqual(revocations, [url]);
+    assert.ok(requests.includes('/assets/states/img_0.png'));
+    imageCache.clear();
+    await Promise.resolve();
+    assert.equal(revocations.length, 13);
+    assert.equal(await spriteUrl('retry.png'), null);
+    assert.equal(imageCache.get('/assets/states/retry.png'), undefined);
+    assert.match(await spriteUrl('retry.png'), /^mock:/);
+    const stale = spriteUrl('stale.png');
+    imageCache.clear();
+    const fresh = spriteUrl('stale.png');
+    failImage();
+    assert.equal(await stale, null);
+    assert.equal(spriteUrl('stale.png'), fresh);
+    assert.match(await fresh, /^mock:/);
+    for (let i = 0; i < 9; i++) await videoBlob('/assets/videos/' + i + '.webm');
+    await videoBlob('/assets/videos/0.webm');
+    await videoBlob('/assets/videos/8.webm');
+    assert.equal(requests.filter(path => path.endsWith('/0.webm')).length, 2);
+    assert.equal(requests.filter(path => path.endsWith('/8.webm')).length, 1);
+  `);
+});
+
+test('sidecar starts with a broken skin present and serves only exact validated media routes', t => {
+  runSidecarTest(t, `
+    const { renameSync, symlinkSync, unlinkSync } = await import('node:fs');
+    const apiActions = async () => routes.get('GET /api/actions')().json();
+    const state = routes.get('GET /api/state');
+    const initial = await apiActions();
+    assert.equal(initial.activeSkinId, 'default');
+    assert.equal(initial.actions.length, 37);
+    assert.deepEqual(initial.availableSkins.map(({ id }) => id), ['default', 'pajamas', 'night']);
+    assert.equal(setUnifiedConfig({ skin: 'night' }), true);
+    const route = '/packs/skins/night/moon.png';
+    const idle = (await apiActions()).actions.find(action => action.id === 'idle');
+    assert.deepEqual(idle.frames, [route]);
+    assert.equal(idle.video, undefined);
+    assert.equal(state().activeSkinId, 'night');
+    const { quotes, ...idleAsset } = idle;
+    assert.deepEqual(state().action, idleAsset);
+    assert.deepEqual(state().availableSkins, initial.availableSkins);
+    assert.deepEqual(state().action.frames, [route]);
+    assert.equal(await routes.get('GET ' + route)().text(), 'moon');
+    for (const path of ['/packs/skins/night/pack.json', '/packs/skins/night/Extra.PNG', '/packs/skins/night/draft.png',
+      '/packs/skins/broken/moon.png', '/packs/skins/night/../night/moon.png']) {
+      assert.equal(routes.has('GET ' + path), false, path);
+    }
+    assert.equal(routes.has('POST ' + route), false);
+    const media = join(skinPacksDir, 'night', 'moon.png');
+    renameSync(media, join(skinPacksDir, 'night', 'moved.png'));
+    assert.equal(routes.get('GET ' + route)().status, 404);
+    try {
+      symlinkSync(join(skinPacksDir, 'broken', 'moon.png'), media, 'file');
+      assert.equal(routes.get('GET ' + route)().status, 404);
+      unlinkSync(media);
+    } catch (error) {
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes(error.code)) throw error;
+    }
+    assert.equal(setUnifiedConfig({ skin: 'later' }), true);
+    assert.equal(state().activeSkinId, 'default');
+    assert.equal(state().action.video, '/assets/videos/idle.webm');
+  `, { beforeImport: `
+    const { mkdirSync, writeFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { setUnifiedConfig, skinPacksDir } = await import('./scripts/runtime-paths.mjs');
+    const night = join(skinPacksDir, 'night');
+    const broken = join(skinPacksDir, 'broken');
+    for (const dir of [night, broken]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(broken, 'pack.json'), '{');
+    writeFileSync(join(broken, 'moon.png'), 'broken');
+    writeFileSync(join(night, 'pack.json'), JSON.stringify({ actions: { idle: { frames: ['moon.png'] } } }));
+    writeFileSync(join(night, 'moon.png'), 'moon');
+    writeFileSync(join(night, 'Extra.PNG'), 'extra');
+    writeFileSync(join(night, 'draft.png'), 'draft');
+    setUnifiedConfig({ skin: 'broken' });
+  ` });
+});
+
+test('desktop serves only allowlisted skin media via the registered protocol and revalidates each read', t => {
+  runDesktopMain(t, { skin: 'broken', autoMode: false, pinned: 'idle' }, `
+    const { fileURLToPath } = await import('node:url');
+    const { basename, join } = await import('node:path');
+    const { renameSync, truncateSync, writeFileSync } = await import('node:fs');
+    const { skinPacksDir } = await import('./scripts/runtime-paths.mjs');
+    assert.deepEqual(protocol.schemes, [{ scheme: 'gemini-skin', privileges: { standard: true, stream: true } }]);
+    assert.equal(protocol.handlers.has('gemini-skin'), false, 'default session');
+    assert.equal(quota.webContents.session.protocol.handlers.has('gemini-skin'), false, 'quota session');
+    assert.equal(context.webContents.session.protocol.handlers.has('gemini-skin'), false, 'context session');
+    assert.ok(cat.protocolsOnFirstLoad.has('gemini-skin'));
+    const handler = cat.webContents.session.protocol.handlers.get('gemini-skin');
+    assert.equal(typeof handler, 'function');
+    const get = (url, method = 'GET') => handler({ url, method });
+    assert.equal(cat.invoke('init').activeSkinId, 'default');
+    assert.equal(cat.invoke('init').actions.length, 37);
+    assert.ok(setUnifiedConfig({ skin: 'night' }));
+    await eventually(() => cat.messages.get('pet:update')?.activeSkinId === 'night');
+    const snapshot = cat.messages.get('pet:update');
+    assert.equal(snapshot.action.id, 'idle');
+    assert.equal(snapshot.action.video, undefined);
+    const url = 'gemini-skin://night/moon.png';
+    assert.equal(snapshot.action.frames[0], url);
+    const image = get(url);
+    assert.equal(image.headers.get('Content-Type'), 'image/png');
+    assert.equal(await image.text(), 'moon');
+    const video = get('gemini-skin://night/clip.webm');
+    assert.equal(video.headers.get('Content-Type'), 'video/webm');
+    assert.equal(await video.text(), 'clip');
+    for (const invalid of ['gemini-skin://night/draft.png', 'gemini-skin://night/../broken/moon.png',
+      'gemini-skin://night/%2e%2e/broken/moon.png', url + '?x=1', 'file:///moon.png']) {
+      assert.equal(get(invalid).status, 404, invalid);
+    }
+    assert.equal(get(url, 'POST').status, 404);
+    const path = join(skinPacksDir, 'night', 'moon.png');
+    truncateSync(path, 32 * 1024 * 1024 + 1);
+    assert.equal(get(url).status, 404);
+    renameSync(path, path + '.old');
+    writeFileSync(path, 'different file at the same path');
+    assert.equal(get(url).status, 404);
+    assert.equal(basename(fileURLToPath(snapshot.fallbackFrame)), 'idle_01.png');
+    assert.deepEqual(snapshot.availableSkins.map(({ id }) => id), ['default', 'pajamas', 'night']);
+  `, {}, `
+    const { mkdirSync, writeFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { skinPacksDir } = await import('./scripts/runtime-paths.mjs');
+    const night = join(skinPacksDir, 'night');
+    const broken = join(skinPacksDir, 'broken');
+    for (const dir of [night, broken]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(broken, 'pack.json'), '{');
+    writeFileSync(join(night, 'pack.json'), JSON.stringify({
+      actions: { idle: { frames: ['moon.png'] }, sleeping: { video: 'clip.webm' } }
+    }));
+    writeFileSync(join(night, 'moon.png'), 'moon');
+    writeFileSync(join(night, 'clip.webm'), 'clip');
+    writeFileSync(join(night, 'draft.png'), 'draft');
+  `);
+});
+
+test('only the bound quota pool controls the low-quota pose in Desktop and Sidecar', t => {
+  const { runtime } = bridge(t);
+  const quotaFile = join(runtime, 'quota-snapshot.json');
+  const now = Date.now();
+  const quota = { available: true, windows: { gemini5h: { fraction: 0.9 }, claude5h: { fraction: 0.08 } } };
+  writeJson(quotaFile, { quota, updatedAt: now, quotaUpdatedAt: now });
+  const desktop = createAntigravityAdapter(loadCharacter({ ...characterPack, customQuotesPath: undefined }), {
+    stateFile: join(runtime, 'state.json'), quotaFile, clock: () => now
+  });
+  assert.equal(desktop.snapshot(false, 'gemini:5h', false).state, 'idle');
+  assert.equal(desktop.snapshot(false, 'claude:5h', false).state, 'low_quota');
+  assert.equal(desktop.snapshot(false, 'claude:weekly', false).state, 'idle');
+  assert.deepEqual(boundQuotaTier(quota, 'claude:weekly'), { tier: 'normal', low: false, fraction: null });
+
+  for (const [fraction, tier, low] of [[0, 'empty', true], [0.099, 'critical', true], [0.1, 'low', true],
+    [0.249, 'low', true], [0.25, 'half', false], [0.5, 'half', false], [0.501, 'normal', false]]) {
+    assert.deepEqual(boundQuotaTier({ available: true, windows: { gemini5h: { fraction } } }, 'gemini:5h'),
+      { tier, low, fraction, poolLabel: 'Gemini · 5h' });
+  }
+
+  runSidecarTest(t, `
+    const state = routes.get('GET /api/state');
+    assert.equal(state().state, 'idle');
+    setQuotaSelection('claude:5h');
+    assert.equal(state().state, 'low_quota');
+    setQuotaSelection('claude:weekly');
+    assert.equal(state().state, 'idle');
+  `, { beforeImport: `
+    const { quotaSnapshotPath } = await import('./scripts/runtime-paths.mjs');
+    globalThis.mockAccountFingerprint = 'account-fixture';
+    writeJson(quotaSnapshotPath, { quota: ${JSON.stringify(quota)}, updatedAt: Date.now(), quotaUpdatedAt: Date.now(), accountFingerprint: 'account-fixture' });
+  ` });
+});
+
+const pajamasFixture = `
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { skinPacksDir } = await import('./scripts/runtime-paths.mjs');
+  const pajamas = join(skinPacksDir, 'pajamas');
+  mkdirSync(pajamas, { recursive: true });
+  writeFileSync(join(pajamas, 'pack.json'), JSON.stringify({
+    name: 'Star Pajamas', autoTrigger: { routineSlots: ['late_night'] },
+    actions: { idle: { video: 'idle.webm' }, sleeping: { video: 'sleeping.webm' } }
+  }));
+  for (const file of ['idle.webm', 'sleeping.webm']) writeFileSync(join(pajamas, file), 'fixture');
+  let now = new Date(2026, 11, 8, 21, 59, 59).getTime();
+  Date.now = () => now;
+`;
+
+test('sidecar holds the prior outfit through a headpat across 22:00 and applies settings immediately afterward', t => {
+  runSidecarTest(t, `
+    const state = routes.get('GET /api/state');
+    const finish = routes.get('POST /api/action/finished');
+    const change = value => routes.get('POST /api/presentation')({ key: 'skin', value });
+    assert.equal(state().activeSkinId, 'default');
+    const pet = routes.get('POST /api/action')({ action: 'pet' });
+    assert.match(pet.state, /^(?:petting|pet_nuzzle)$/);
+    now += 1000;
+    assert.equal(state().activeSkinId, 'default');
+    assert.equal(state().oneShotToken, pet.oneShotToken);
+    assert.equal((await routes.get('GET /api/actions')().json()).activeSkinId, 'default');
+    const dressed = finish({ token: pet.oneShotToken });
+    assert.equal(dressed.activeSkinId, 'pajamas');
+    assert.equal(dressed.action.video, '/packs/skins/pajamas/idle.webm');
+    assert.ok(routes.has('GET /packs/skins/pajamas/idle.webm'));
+    assert.equal(change('default').activeSkinId, 'default');
+    assert.equal(change('auto').activeSkinId, 'pajamas');
+    assert.equal(readJson(join(skinPacksDir, '..', '..', 'unified-config.json')).skin, 'auto');
+  `, { beforeImport: pajamasFixture });
+});
+
+test('desktop waits out a completion clip across 22:00 and saves outfit choices from the menu', t => {
+  runDesktopMain(t, { skin: 'auto' }, `
+    assert.equal(cat.invoke('init').activeSkinId, 'default');
+    const { hookStatePath } = await import('./scripts/runtime-paths.mjs');
+    writeJson(hookStatePath, { state: 'done', event: 'Stop', eventId: 'outfit-clip',
+      updatedAt: now, until: now + 6000 });
+    const running = cat.invoke('init');
+    assert.equal(running.action.id, 'done');
+    assert.ok(running.playbackToken);
+    now += 1000;
+    assert.equal(cat.invoke('init').activeSkinId, 'default');
+    assert.equal(cat.invoke('init').playbackToken, running.playbackToken);
+    cat.send('one-shot-ended', running.playbackToken);
+    const dressed = cat.invoke('init');
+    assert.equal(dressed.activeSkinId, 'pajamas');
+    assert.equal(dressed.action.video, 'gemini-skin://pajamas/idle.webm');
+    cat.send('menu');
+    const menu = Menu.shown.find(({ label }) => label === 'Outfit').submenu;
+    assert.deepEqual(menu.map(({ label, checked }) => [label, checked]), [
+      ['Auto · Follow Routine', true], ['Default', false], ['Star Pajamas', false]
+    ]);
+    menu[1].click();
+    assert.equal(readUnifiedConfig().skin, 'default');
+    assert.equal(cat.invoke('init').activeSkinId, 'default');
+    menu[2].click();
+    assert.equal(readUnifiedConfig().skin, 'pajamas');
+    assert.equal(cat.invoke('init').activeSkinId, 'pajamas');
+  `, {}, pajamasFixture);
 });

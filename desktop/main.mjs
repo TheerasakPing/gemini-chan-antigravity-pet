@@ -1,13 +1,15 @@
-import { BrowserWindow, Menu, Tray, app, globalShortcut, ipcMain, nativeImage, screen } from 'electron';
+import { BrowserWindow, Menu, Tray, app, globalShortcut, ipcMain, nativeImage, protocol, screen } from 'electron';
 import { watchFile } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  desktopMask, desktopPidPath, desktopPositionKeys, desktopQuitPath, desktopScales, desktopToyPath,
+  claimRoutineGreeting, desktopMask, desktopPidPath, desktopPositionKeys, desktopQuitPath, desktopScales, desktopToyPath,
   unifiedConfigPath, readJson, readUnifiedConfig, resetDesktopPositions, setUnifiedConfig, watchUnifiedConfig, writeJson
 } from '../scripts/runtime-paths.mjs';
 import { clearDesktopRecord, desktopHeartbeatIntervalMs, sameDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
 import { createCompactionTracker } from '../scripts/context-engine.mjs';
+import { readSkinMedia } from '../scripts/asset-resolver.mjs';
+import { evaluateRoutine } from '../scripts/routine.mjs';
 import { contextTokenCount } from '../scripts/context-display.mjs';
 import { createActionPlayback, createTokenReward, dragAction, dragInteracts } from './action-playback.mjs';
 import { loadCharacter } from './character-loader.mjs';
@@ -19,7 +21,7 @@ import { baseSize, desktopAnchorPoint, dockedRingPoint, petNearHorizontalEdge, p
 import { createLogger } from './logger.mjs';
 import { characterPack, createAntigravityAdapter } from './adapters/antigravity.mjs';
 import { formatQuotaAlert, formatQuotaReport } from './quota.mjs';
-import { createConversationBubbles, createPetPokes, createSleepTaps, createToyPlay, isWorking } from '../sidecars/gemini_chan/interactions.mjs';
+import { createConversationBubbles, createPetPokes, createSleepTaps, createToyPlay, isPetting, isWorking } from '../sidecars/gemini_chan/interactions.mjs';
 import { bubbleDurationMs, minDisplayMs } from './quote-throttle.mjs';
 import { actionLabel, languages, quotaName, t } from '../sidecars/gemini_chan/i18n.mjs';
 import { createClipPlayback, oneShotMs } from '../sidecars/gemini_chan/idle.mjs';
@@ -40,6 +42,7 @@ const groups = [
   ['Work States', 'work'], ['Reactions & Specials', 'reaction'], ['Chill & Vibes', 'vibe']
 ];
 
+protocol.registerSchemesAsPrivileged([{ scheme: 'gemini-skin', privileges: { standard: true, stream: true } }]);
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 if (x11) app.commandLine.appendSwitch('ozone-platform', 'x11');
 if (mac && !readUnifiedConfig().showDockIcon) app.dock?.hide();
@@ -60,9 +63,11 @@ async function start() {
     app.quit();
     return;
   }
-  const character = loadCharacter(characterPack, log);
+  const character = loadCharacter({ ...characterPack, skin: presentation.skin }, log);
+  let assets = character;
   const source = createAntigravityAdapter(character);
-  const actions = new Map(character.actions.map(action => [action.id, action]));
+  let actions = new Map(character.actions.map(action => [action.id, action]));
+  const actionIds = new Set(actions.keys());
   const settings = {
     lockAction: !presentation.autoMode,
     pinned: presentation.autoMode ? null : presentation.pinned ?? source.idleAction,
@@ -75,7 +80,8 @@ async function start() {
   let lastToyRequest;
   let lastCompletion;
   const playback = createActionPlayback(settings, Date.now, { actions: character.actions });
-  const conversationBubbles = createConversationBubbles();
+  const conversationBubbles = createConversationBubbles((greetingDateKey, scene) =>
+    claimRoutineGreeting('desktop', greetingDateKey, scene));
   let visibleConversation;
   const petPokes = createPetPokes();
   const clips = createClipPlayback();
@@ -94,6 +100,7 @@ async function start() {
   let petAnchor;
   let placementPending = false;
   let overlayHidden = false;
+  let lastUpdate = 0;
   let ringsRevealed = false;
   let nearEdge = false;
   let drag;
@@ -108,6 +115,8 @@ async function start() {
   let tray;
   let trayMenuKey;
   let updateTimer;
+  let inputTimer;
+  let inputInterval;
   let dockHideTimer;
   let heartbeatTimer;
   let quitTimer;
@@ -168,6 +177,20 @@ async function start() {
 
   const pet = overlays.get('character');
   const { window, page } = pet;
+  page.session.protocol.handle('gemini-skin', request => {
+    const asset = request.method === 'GET' && assets.staticRoutes.get(request.url);
+    if (asset) {
+      try {
+        return new Response(readSkinMedia(asset), { headers: {
+          'Content-Type': request.url.endsWith('.webm') ? 'video/webm' : 'image/png',
+          'Cache-Control': 'no-store'
+        } });
+      } catch {
+        // The allowlisted file may have changed since discovery.
+      }
+    }
+    return new Response(null, { status: 404 });
+  });
 
   async function loadOverlay(overlay) {
     const ready = new Promise(resolve => { overlay.completeLoad = resolve; });
@@ -281,7 +304,7 @@ async function start() {
 
   function pollInput() {
     if (!windowsReady || exiting) return;
-    const feather = !drag?.character && current?.toy === 'feather';
+    const feather = window.isVisible() && !drag?.character && current?.toy === 'feather';
     let cursor;
     for (const { window, input } of overlays.values()) {
       if (!input.nativeShapeActive && !window.isDestroyed() && window.isVisible()) {
@@ -289,6 +312,18 @@ async function start() {
       }
     }
     if (feather) pushCursor(cursor ?? screen.getCursorScreenPoint());
+  }
+
+  function syncInputTimer() {
+    if (!windowsReady || exiting) return;
+    const feather = window.isVisible() && !drag?.character && current?.toy === 'feather';
+    const needsCursor = [...overlays.values()].some(({ window, input }) =>
+      !window.isDestroyed() && window.isVisible() && !input.nativeShapeActive);
+    const interval = feather || needsCursor ? 15 : 250;
+    if (interval === inputInterval) return;
+    clearInterval(inputTimer);
+    inputInterval = interval;
+    inputTimer = setInterval(pollInput, interval);
   }
 
   function placeOverlay(overlay, bounds, scale, display) {
@@ -362,18 +397,20 @@ async function start() {
       if (show && !window.isVisible()) {
         input.poll(screen.getCursorScreenPoint());
         window.showInactive();
+        page.send('pet:update', { ...stateFor(kind), overlayRestored: true });
         publishDesktopStatus();
       } else if (!show && window.isVisible()) {
         page.send('pet:dismiss-report');
         window.hide();
       }
     }
+    syncInputTimer();
   }
 
   function syncConfig(force) {
     const previous = presentation;
     presentation = configMonitor?.read(force) ?? readUnifiedConfig();
-    if (previous.revision === presentation.revision) {
+    if (previous === presentation) {
       if (windowsReady && !drag && placementPending) {
         placementPending = false;
         place();
@@ -425,6 +462,7 @@ async function start() {
 
   function update({ interactive = false, forceConfig = false } = {}) {
     if (exiting || window.isDestroyed()) return;
+    lastUpdate = Date.now();
     syncConfig(forceConfig);
     if (!desktopMask(presentation)) {
       app.quit();
@@ -435,7 +473,15 @@ async function start() {
     // Desktop playback schedules its own idle actions while the adapter tracks work and quotas.
     const snapshot = source.snapshot(false, quotaSelection, true);
     const now = Date.now();
+    const routine = evaluateRoutine(new Date(now));
     clips.expire(now);
+    const nextAssets = clips.active ? assets : character.assetsFor(presentation.skin, routine);
+    if (assets !== nextAssets) {
+      assets = nextAssets;
+      actions = new Map(assets.actions.map(action => [action.id, action]));
+      source.setActions(assets.actions);
+      playback.setActions(assets.actions);
+    }
     const compressed = trackCompaction(snapshot.context);
     if (snapshot.conversationId !== visibleConversation) {
       pendingFeeding = false;
@@ -472,7 +518,10 @@ async function start() {
     const consumed = snapshot.state === 'reset_hype' && snapshot.resetUntil === finishedReset ||
       error && snapshot.errorUntil === finishedError;
     const normalState = consumed ? { ...snapshot, state: 'idle', pose: 'idle' } : snapshot;
-    let normal = playback.resolve(normalState, { canIdle: canPlay && !toy.kind, nearEdge });
+    let normal = playback.resolve(normalState, {
+      canIdle: canPlay && !toy.kind, nearEdge, routine,
+      allowSleepEdge: !clips.active && !petPokes.resolve(snapshot.work, now)
+    });
     if (normal === 'sleeping' && snapshot.work) normal = snapshot.pose;
     const work = snapshot.work || (playback.selected && isWorking(normal) ? normal : null);
     const poke = petPokes.resolve(work, now);
@@ -491,9 +540,11 @@ async function start() {
         candidate = { id: toyAction, key: token, complete: at => toy.finish(token, at) };
       } else if (playback.oneShotToken !== undefined) {
         const token = playback.oneShotToken;
-        candidate = { id: normal, key: token, ambientVideo: token === playback.ambientVideoToken, complete: () => {
-          if (!playback.finishOneShot(token)) source.finishOneShot(token);
-        } };
+        const sleepEdge = token === playback.sleepEdgeToken;
+        candidate = { id: normal, key: token, sleepEdge,
+          ambientVideo: token === playback.ambientVideoToken, complete: () => {
+            if (!sleepEdge && !playback.finishOneShot(token)) source.finishOneShot(token);
+          } };
       } else if (normal === 'reset_hype' && snapshot.resetUntil > now && !playback.selected) {
         const reset = snapshot.resetUntil;
         candidate = { id: normal, key: 'reset:' + reset, complete: () => { finishedReset = reset; } };
@@ -507,11 +558,15 @@ async function start() {
     const clip = clips.resolve(candidate, now, {
       interrupt: candidate?.id === 'error' && clips.active?.key !== candidate.key ||
         drag?.character && drag.moving ||
-        poke?.id === 'pout_turn' && ['sweat', 'petting'].includes(clips.active?.id)
+        clips.active?.ambientVideo && (snapshot.hasActiveWork || snapshot.recovering || snapshot.hookOneShotToken ||
+          poke || normal === 'reset_hype') ||
+        clips.active?.sleepEdge && (snapshot.hasActiveWork || snapshot.recovering || playback.selected || settings.lockAction ||
+          snapshot.hookOneShotToken || poke || normal === 'reset_hype') ||
+        poke?.id === 'pout_turn' && (clips.active?.id === 'sweat' || isPetting(clips.active?.id))
     });
     const toyState = toyEligible && !clip ? 'idle' : 'busy';
     const id = dragAction(drag, clip?.id ?? (candidate?.id === normal ? 'idle' : normal));
-    const normalAction = actions.get(id) ?? actions.get(source.idleAction) ?? character.actions[0];
+    const normalAction = actions.get(id) ?? actions.get(source.idleAction) ?? assets.actions[0];
     const action = clip?.ambientVideo && normalAction.playbackRate !== undefined
       ? (clip.playbackAction ??= { ...normalAction, playbackRate: 1 }) : normalAction;
     const rows = formatQuotaReport(snapshot.quota);
@@ -520,19 +575,27 @@ async function start() {
       quotaRowsKey = rowsKey;
       quotaRows = rows;
     }
-    const next = { action, side: layoutSide, conversationId: visibleConversation, showBubble: settings.showBubble,
+    const next = { action, activeSkinId: assets.activeSkinId, availableSkins: assets.availableSkins,
+      fallbackFrame: assets.fallbackFrame, side: layoutSide, conversationId: visibleConversation, showBubble: settings.showBubble,
       showPet, showQuotaRing, language, sfxEnabled, ignoreReducedMotion, patCount, sleepyTapCount, compaction,
       quotaRingDisplay: presentation.quotaRingDisplay, contextRingDisplay: presentation.contextRingDisplay,
       playbackToken: clip?.token,
       quotaFraction: snapshot.primaryPool?.fraction,
+      quotaResetTime: snapshot.primaryPool?.resetTime,
+      quotaSelection,
       quotaLabel: snapshot.primaryPool?.name ?? quotaEntries.find(entry => entry.id === quotaSelection)?.name, quotaRows,
+      weeklyQuotaSegmentMode: presentation.weeklyQuotaSegmentMode,
+      weeklyQuotaDays: presentation.weeklyQuotaDays,
+      weeklyQuotaSegments: presentation.weeklyQuotaSegments,
       showContext, contextRingMode, context: showContext ? snapshot.context : null,
       toy: showPet && !drag?.character && (toyEligible || playingToy && !error) ? toy.kind : null,
       toyBurst: toy.burst };
     if (!current || Object.keys(next).some(key => current[key] !== next[key])) {
       current = next;
       for (const overlay of overlays.values()) {
-        if (!overlay.loading && !overlay.page.isCrashed()) overlay.page.send('pet:update', stateFor(overlay.kind));
+        if (!overlay.loading && overlay.window.isVisible() && !overlay.page.isCrashed()) {
+          overlay.page.send('pet:update', stateFor(overlay.kind));
+        }
       }
     }
     const completion = completionCue(snapshot.state, snapshot.state === 'reset_hype'
@@ -542,14 +605,19 @@ async function start() {
     if (window.isVisible()) {
       const feeding = id === 'eat_tokens' && next.playbackToken !== undefined;
       const announcement = conversationBubbles(visibleConversation).nextEvent({
-        ...snapshot, quotaAlert: formatQuotaAlert(language, snapshot.quotaAlert), idleEligible: !drag?.character && !toy.kind && !playback.selected && normal !== 'petting'
+        ...snapshot, routine, work: work || snapshot.hasActiveWork, autoMode: !settings.lockAction,
+        quotaLabel: next.quotaLabel && quotaName(language, next.quotaLabel),
+        availableActionIds: actionIds,
+        quotaAlert: formatQuotaAlert(language, snapshot.quotaAlert),
+        idleEligible: !drag?.character && !toy.kind && !playback.selected && !clip && !isPetting(normal)
       }, now, settings.quietBubbles, {
         enabled: next.showPet && next.showBubble,
         ready: !feeding && !poke?.token && !interactive && now >= quoteReadyAt
       });
       if (announcement) {
         const eventAction = actions.get(announcement.id);
-        sendQuote({ text: announcement.text ?? source.pickQuote(announcement.id, announcement.ambient, language),
+        const text = announcement.text ?? source.pickQuote(announcement.id, announcement.ambient, language);
+        if (text) sendQuote({ text: announcement.prefix ? announcement.prefix + ' · ' + text : text,
           style: eventAction?.bubbleStyle });
       }
     }
@@ -560,6 +628,7 @@ async function start() {
         trayMenuKey = key;
       }
     }
+    syncInputTimer();
     return { ...snapshot, work, toyState };
   }
 
@@ -611,9 +680,14 @@ async function start() {
 
   function toggleVisibility() {
     overlayHidden = !overlayHidden;
-    if (!overlayHidden && !drag) place();
-    syncVisibility();
-    update();
+    if (overlayHidden) {
+      syncVisibility();
+      update();
+    } else {
+      if (!drag) place();
+      update();
+      syncVisibility();
+    }
   }
 
   function resetPositions() {
@@ -635,6 +709,8 @@ async function start() {
     const selected = playback.selected;
     const { language } = prefs;
     const label = key => t(language, key);
+    const selectedSkin = prefs.skin === 'auto' || assets.availableSkins.some(skin => skin.id === prefs.skin)
+      ? prefs.skin : 'default';
     const shared = (key, setting) => ({
       label: label(key), type: 'checkbox', checked: prefs[setting],
       click: item => changePresentation(setting, item.checked)
@@ -664,6 +740,13 @@ async function start() {
           sendQuote({ text: source.pickQuote('eat_tokens', false, language), style: 'love', interactive: true });
         }
       } },
+      { label: label('Outfit'), submenu: [
+        { id: 'auto', name: label('Auto · Follow Routine') },
+        ...assets.availableSkins.map(skin => skin.id === 'default' ? { ...skin, name: label('Default') } : skin)
+      ].map(({ id, name, names }) => ({
+        label: names?.[language] ?? name, type: 'radio', checked: selectedSkin === id,
+        click: () => changePresentation('skin', id)
+      })) },
       shared('Show Pet', 'showPet'),
       ...[['Show Quota Ring', 'quotaRingDisplay', 'showQuotaRing'],
         ['Show Context Ring', 'contextRingDisplay', 'showContextRing']].map(([key, setting, enabled]) => ({
@@ -785,7 +868,7 @@ async function start() {
   handle('pet:init', ({ kind, ring }) => {
     update();
     return { ...stateFor(kind), kind, ring, name: character.name, sidebarWidth,
-      actions: kind === 'character' ? character.actions : [],
+      actions: kind === 'character' ? assets.actions : [],
       quote: kind === 'character' && currentQuote?.expiresAt > Date.now() ? currentQuote : undefined };
   });
   listen('pet:ready', overlay => overlay.completeLoad?.(), null);
@@ -804,9 +887,9 @@ async function start() {
     }
     source.interact();
     const language = presentation.language;
-    const reaction = petPokes.react(snapshot.work, Date.now(), language);
+    const reaction = petPokes.react(snapshot.work, Date.now(), language, actionIds);
     if (!reaction) return;
-    if (reaction.id !== 'petting') {
+    if (!isPetting(reaction.id)) {
       const text = reaction.reason ? (character.quoteBooks[language] ?? character.quoteBooks.en).pout[reaction.reason]
         : reaction.text;
       update({ interactive: true });
@@ -817,7 +900,7 @@ async function start() {
     playback.headpat();
     patCount++;
     update({ interactive: true });
-    sendQuote({ text: source.pickQuote(source.petAction, false, presentation.language),
+    sendQuote({ text: source.pickQuote(reaction.id, false, language),
       style: 'love', interactive: true });
     playSound('pet');
   });
@@ -854,7 +937,11 @@ async function start() {
   listen('pet:menu', ({ window, kind }) => {
     if (window.isDestroyed() || contextMenu) return;
     contextMenu = buildMenu(kind);
-    try { popupOverlayMenu(contextMenu, window, () => { contextMenu = undefined; }); }
+    try {
+      popupOverlayMenu(contextMenu, window, () => { contextMenu = undefined; }, process.platform, {
+        tray, position: screen.getCursorScreenPoint(), showTaskbarIcon: () => presentation.showDockIcon
+      });
+    }
     catch (error) { log('Could not open desktop menu', error); }
   }, null);
   listen('pet:hit-regions', ({ input }, regions) => {
@@ -888,7 +975,6 @@ async function start() {
   };
   app.on('activate', restore);
   app.on('second-instance', restore);
-  const inputTimer = setInterval(pollInput, 15);
   const stopWatchdog = watchDesktopParent(process.env.GEMINI_CHAN_HOST_PID, () => app.quit());
   app.on('before-quit', () => {
     exiting = true;
@@ -940,7 +1026,11 @@ async function start() {
   syncVisibility();
   configMonitor = watchUnifiedConfig(() => update());
   update();
-  updateTimer = setInterval(update, 300);
+  // Only background reconciliation is throttled. Config and toy watchers
+  // still call update directly, even while the overlays are hidden.
+  updateTimer = setInterval(() => {
+    if (!overlayHidden || Date.now() - lastUpdate >= 2000) update();
+  }, 300);
   const toyWatcher = watchFile(desktopToyPath, { interval: 100, persistent: false }, () => update());
   app.once('before-quit', () => {
     configMonitor.close();
