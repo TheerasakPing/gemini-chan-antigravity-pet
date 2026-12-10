@@ -109,8 +109,13 @@
             <span class="pool-ring" aria-hidden="true">Ring</span>
             <span class="pool-value"></span>
           </span>
-          <span class="track" aria-hidden="true"><span class="fill"></span></span>
-          <span class="reset" hidden></span>
+          <span class="quota-meter" aria-hidden="true">
+            <span class="track"><span class="fill"></span></span>
+            <span class="quota-guide" hidden></span>
+          </span>
+          <span class="quota-meta" hidden>
+            <span class="reset"></span><span class="quota-pace" hidden></span>
+          </span>
         </button>
       </template>
     </section>
@@ -147,8 +152,21 @@
     </header>
     <fieldset data-desktop-control><legend data-text="Desktop Display">Desktop Display</legend>
       <label><span data-text="Show Pet">Show Pet</span><input type="checkbox" id="pref-showPet"></label>
-      <label><span data-text="Show Quota Ring">Show Quota Ring</span><input type="checkbox" id="pref-showQuotaRing"></label>
-      <label><span data-text="Show Context Ring">Show Context Ring</span><input type="checkbox" id="pref-showContextRing"></label>
+      <label><span data-text="Show Quota Ring">Show Quota Ring</span>
+        <select id="pref-quotaRingDisplay">
+          <option value="always" data-text="Always Show">Always Show</option>
+          <option value="click" data-text="Click to Show">Click to Show</option>
+          <option value="hidden" data-text="Hide">Hide</option>
+        </select>
+      </label>
+      <label><span data-text="Show Context Ring">Show Context Ring</span>
+        <select id="pref-contextRingDisplay">
+          <option value="always" data-text="Always Show">Always Show</option>
+          <option value="click" data-text="Click to Show">Click to Show</option>
+          <option value="hidden" data-text="Hide">Hide</option>
+        </select>
+      </label>
+      <label><span data-text="Show Dock / Taskbar Icon">Show Dock / Taskbar Icon</span><input type="checkbox" id="pref-showDockIcon"></label>
       <label><span data-text="Always on Top">Always on Top</span><input type="checkbox" id="pref-alwaysOnTop"></label>
       <label><span data-text="Layout Side">Layout Side</span>
         <select id="pref-side">
@@ -164,6 +182,12 @@
           <option value="1.2" data-text="Large (120%)">Large (120%)</option>
           <option value="1.4" data-text="Extra Large (140%)">Extra Large (140%)</option>
         </select>
+      </label>
+      <label><span data-text="Edge Inset">Edge Inset</span>
+        <span class="range-control">
+          <input type="range" id="pref-edgeInset" min="0" max="96" step="4" value="0">
+          <output id="pref-edgeInset-value" for="pref-edgeInset">0px</output>
+        </span>
       </label>
       <label><span data-text="Context Ring Readout">Context Ring Readout</span>
         <select id="pref-contextRingMode">
@@ -191,13 +215,40 @@
       </div>
     </fieldset>
     <fieldset><legend data-text="General">General</legend>
+      <label><span data-text="Weekly quota segments">Weekly quota segments</span>
+        <select id="pref-weeklyQuotaSegmentMode">
+          <option value="off" data-text="Off">Off</option>
+          <option value="schedule" data-text="Weekly days" selected>Weekly days</option>
+          <option value="custom" data-text="Custom segments">Custom segments</option>
+        </select>
+      </label>
+      <div class="weekly-days" id="pref-weeklyQuotaDays" role="group" aria-label="Weekly days" data-label="Weekly days">
+        <button type="button" data-day="1" data-short="Mon" data-label="Monday" data-title="Monday" aria-label="Monday" aria-pressed="true">M</button>
+        <button type="button" data-day="2" data-short="Tue" data-label="Tuesday" data-title="Tuesday" aria-label="Tuesday" aria-pressed="true">T</button>
+        <button type="button" data-day="3" data-short="Wed" data-label="Wednesday" data-title="Wednesday" aria-label="Wednesday" aria-pressed="true">W</button>
+        <button type="button" data-day="4" data-short="Thu" data-label="Thursday" data-title="Thursday" aria-label="Thursday" aria-pressed="true">T</button>
+        <button type="button" data-day="5" data-short="Fri" data-label="Friday" data-title="Friday" aria-label="Friday" aria-pressed="true">F</button>
+        <button type="button" data-day="6" data-short="Sat" data-label="Saturday" data-title="Saturday" aria-label="Saturday" aria-pressed="true">S</button>
+        <button type="button" data-day="0" data-short="Sun" data-label="Sunday" data-title="Sunday" aria-label="Sunday" aria-pressed="true">S</button>
+      </div>
+      <label id="weekly-segment-count" hidden><span data-text="Segments">Segments</span>
+        <input type="number" id="pref-weeklyQuotaSegments" min="2" max="20" step="1" value="7">
+      </label>
+      <label><span data-text="Outfit">Outfit</span>
+        <select id="pref-skin">
+          <option value="auto" data-text="Auto · Follow Routine">Auto · Follow Routine</option>
+          <option value="default" data-text="Default">Default</option>
+        </select>
+      </label>
       <label><span data-text="Automatic Bubbles">Automatic Bubbles</span><input type="checkbox" id="pref-showBubble"></label>
       <label><span data-text="Quiet Bubbles">Quiet Bubbles</span><input type="checkbox" id="pref-quietBubbles"></label>
       <label><span data-text="Sound Effects">Sound Effects</span><input type="checkbox" id="pref-sfxEnabled"></label>
+      <label><span data-text="Ignore Reduced Motion">Ignore Reduced Motion</span><input type="checkbox" id="pref-ignoreReducedMotion"></label>
       <label><span data-text="Language">Language</span>
         <select id="pref-language">
           <option value="en">English</option>
-          <option value="zh">中文</option>
+          <option value="zh">简体中文</option>
+          <option value="zh-TW">繁體中文</option>
           <option value="ja">日本語</option>
           <option value="th">ไทย</option>
         </select>

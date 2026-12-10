@@ -22,13 +22,14 @@
 ## Highlights
 
 - **Native sidebar + optional floating desktop pet.** Uses Antigravity’s official plugin format (`plugin.json`, six lifecycle hooks in `hooks.json`, and an auxiliary-pane sidecar), plus an optional always-on-top Electron desktop pet. Gemini-chan is an unofficial fan project.
-- **29 WebM animated states.** The sidebar and floating desktop pet share 29 bundled transparent VP9 WebM animations, with PNG frames as fallback.
+- **37 WebM animated states.** The sidebar and floating desktop pet share 37 bundled transparent VP9 WebM animations, with PNG frames as fallback.
 - **Live Model Quota & Context (CTX) dual rings.** Tracks your native Gemini and Claude/GPT weekly & 5-hour quotas alongside live per-conversation context usage (`used / limit` & cache hit rate) with zero token cost. Click any quota row in the sidebar to bind the desktop Quota ring, and click either desktop ring to toggle its detail card.
-- **Flexible display modes (including rings-only mode).** Independently toggle **Show Pet**, **Show Quota Ring**, and **Show Context Ring**. Hide the character to keep a compact, draggable dual-meter widget on your desktop, or hide the rings to keep only Gemini-chan.
-- **English, 中文, and 日本語 built in.** Switch languages from either the sidebar or desktop menu for full UI, menus, meter details, and all 29 action quote pools.
+- **Weekly quota segments and today’s floor.** In sidebar **Settings → General → Weekly quota segments**, choose **Weekly days**, **Custom segments**, or **Off**. Weekly days starts with all seven days selected. Toggle the days you use, and the bars and desktop Weekly ring will show one segment per selected day. The marker shows what to keep for the selected days still ahead. The reset day counts when the reset is at 6 a.m. or later in your local time. **Today** or **Over** appears when you are at least five percentage points from the floor. Custom segments lets you set 2–20 divisions.
+- **Flexible display modes (including rings-only mode).** Independently toggle **Show Pet**, **Show Quota Ring**, and **Show Context Ring**. Drag the Quota and Context rings independently anywhere on the desktop. Hide the character to keep both rings visible, or hide the rings to keep only Gemini-chan.
+- **English, 简体中文, 繁體中文, 日本語, and ไทย built in.** Switch languages from either the sidebar or desktop menu for full UI, menus, meter details, and all 37 action quote pools.
 - **Quiet rainbow-glow bubbles & gentle wind-chime SFX.** Unified dark slate bubbles with a soft Gemini rainbow border announce key task/quota moments without spamming your screen. Optional Web Audio SFX play subtle wind-chime / marimba tones tailored to headpats, work pokes, and task completions.
 - **Interactive reactions & desk toys.** Pet her while idle, poke her while she is working for a quick “busy coding” reaction, or pull out a Feather Wand / Yarn Ball on the desktop. Pin any pose and click **↺ Auto** anytime to resume following Antigravity.
-- **Zero prompt context & easy to extend.** All hook, quota, and context tracking stay local and out of your model prompt. Add custom quotes via `custom-quotes.json` (EN/ZH/JA/TH) or add new actions in `actions.json`. This Thai-localized fork adds a fourth locale (???); see [README.th.md](README.th.md) and [UPSTREAM.md](UPSTREAM.md).
+- **Zero prompt context & easy to extend.** All hook, quota, and context tracking stay local and out of your model prompt. Add custom quotes via `custom-quotes.json` (EN/ZH/ZH-TW/JA/TH) or add new actions in `actions.json`. This Thai-localized fork adds Thai as a fifth locale; see [README.th.md](README.th.md) and [UPSTREAM.md](UPSTREAM.md).
 
 ## Quick Install
 
@@ -95,32 +96,38 @@ node scripts/setup-desktop.mjs
 
 - Click **Desktop Pet** (**桌宠** in Chinese) in the Gemini-chan sidebar to pause or restore the desktop overlay. If only the rings are visible, the first click shows Gemini-chan alongside the rings.
 - Press **⌘⇧G** on macOS or **Ctrl+Shift+G** on Windows/Linux to toggle visibility while running, or use the system tray menu to hide, show, or quit.
-- A desktop pet launched from the sidebar exits automatically when Antigravity closes. For local development, `npm install` and `npm start` inside `desktop/` still work.
-- Window position is saved in `desktop-settings.json` under the shared runtime directory. On Linux, use a composited X11 session or XWayland with a system tray.
+- A desktop pet launched from the sidebar exits automatically when Antigravity closes. For local development, run `npm install` inside `desktop/`. If the Electron binary is missing, run `node node_modules/electron/install.js`, then start with `npm start`.
+- The pet and both rings save independent positions in `unified-config.json` under the shared runtime directory. On Linux, use a composited X11 session or XWayland with a system tray.
 
 ### Display Modes & Dual Rings
 
 - Open **Settings → Desktop Display** or the desktop right-click menu to independently toggle **Show Pet**, **Show Quota Ring**, and **Show Context Ring** in any combination (including rings-only or sidebar-only mode). Enabling any desktop item starts Electron automatically; turning all three off exits it.
-- Right-click the pet or either ring to open the full desktop menu (29 actions, model quotas, sound effects, size, layout side, hide, or quit). Both sidebar and desktop share display, language, sound, layout, and pinned actions via `unified-config.json`.
-- Move desktop bubbles and rings via **Settings → Layout Side** (the character stays in place when there is room on screen). In the sidebar, click the status dropdown to pin any pose, and click **↺ Auto** anytime to resume following Antigravity.
+- The first item in each overlay’s right-click menu hides that element only. **Hide Gemini-chan** leaves both enabled rings visible, including rings set to **Click to Show**. Use **Close All Desktop Windows** at the bottom of any right-click menu or the tray menu to exit Electron. The sidebar and desktop share settings via `unified-config.json`.
+- Each ring starts docked beside Gemini-chan and follows her until you drag it. Drag either ring anywhere on the desktop. Choose **Reset Desktop Positions** from the right-click or system tray menu to restore the startup position and dock the rings again. **Settings → Layout Side** moves bubbles and docked rings to the other side. In the sidebar, click the status dropdown to pin any pose, and click **↺ Auto** anytime to resume following Antigravity.
+- Set either ring to **Click to Show** to toggle it with a headpat. When the pet is off, enabled rings stay visible. Gemini-chan can reach either horizontal edge at the default **Edge Inset** of zero. Increase **Edge Inset** to add space at the left and right edges. This gap scales with the desktop size. **Show Dock / Taskbar Icon** controls the app icon.
 
 ### Live Model Quotas & Context (CTX)
 
-- **Quota Ring:** Click any weekly or 5-hour row in the sidebar's **Model Quotas** card (or pick a group and period under **Quota Ring** in the desktop menu) to bind the desktop ring. The sidecar reads quota for the account signed in to the Antigravity CLI via `agy usage --json`. It checks the local Antigravity account marker every 5 minutes; when the selected account changes, it immediately clears the previous account's quota/cache and requests a fresh reading. In-flight results are discarded if the account changes during the request, and cached readings are restored after restart only when their account fingerprint matches. The fingerprint is a one-way hash; raw account names and credentials are never written to the quota snapshot. It also refreshes on startup, when a turn stops, on manual refresh, and every 5 minutes. If a refresh fails, the last successful reading for the same account stays visible for up to 20 minutes after it was fetched. The sidecar checks the [default CLI install location](https://antigravity.google/docs/cli/tutorial/) first, followed by absolute directories on its `PATH`.
-- **Context (CTX) Ring:** The sidebar **Context** card shows the current model, category breakdown, cache hit rate, and capacity, with a **CTX** toggle for the desktop ring. Click the ring to toggle its detail card, or switch its primary reading between percentage and tokens in **Settings**. CTX tracks the active sidebar conversation locally (including empty sessions at `0 / 512k`) and falls back to the latest local transcript until a sidebar reports one. Use **Settings → Sidebar** to hide either card or all desktop overlay controls independently.
+- **Quota Ring:** Click any weekly or 5-hour row in the sidebar's **Model Quotas** card (or pick a group and period under **Quota Ring** in the desktop menu) to bind the desktop ring. The sidecar reads quota for the account signed in to the Antigravity CLI via `agy usage --json`, with `agy -p /usage --output-format json` for older CLIs that reject the usage subcommand. It checks the local Antigravity account marker every 5 minutes; when the selected account changes, it immediately clears the previous account's quota/cache and requests a fresh reading. In-flight results are discarded if the account changes during the request, and cached readings are restored after restart only when their account fingerprint matches. The fingerprint is a one-way hash; raw account names and credentials are never written to the quota snapshot. It refreshes on startup, when a turn stops, on manual refresh, and every 5 minutes. If a refresh fails, the last successful reading for the same account stays visible for up to 20 minutes after it was fetched. The sidecar checks the [default CLI install location](https://antigravity.google/docs/cli/tutorial/) first, followed by absolute directories on its `PATH`.
+- **Context (CTX) Ring:** The sidebar **Context** card shows the current model, category breakdown, cache hit rate, and capacity, with a **CTX** toggle for the desktop ring. Click the ring to open its detail card, or switch its primary reading between percentage and tokens in **Settings**. Its detail card and tooltip show token count and limit, percentage, cache hit rate, and four colored categories. CTX tracks the active sidebar conversation locally (including empty sessions at `0 / 512k`) and falls back to the latest local transcript until a sidebar reports one. Use **Settings → Sidebar** to hide either card or all desktop overlay controls independently.
 
 ### Interactions, Toys & Idle Rhythm
 
 - **Touch & reactions:** Left-click for a headpat, drag her or either ring to move (she dangles while dragged and peeks out near screen edges), or choose **Feed Tokens** from the right-click menu. Three quick taps while working or five taps within six seconds while idle trigger a pout-turn reaction. When sleeping, she mumbles on the first tap and wakes on a double-tap or new task. Click any speech bubble to pop it.
 - **One-shot playback:** Click reactions, welcomes, turn rewards, token snacks and toy bursts stay on screen through one complete clip. Both renderers advance on the video end event (or after the PNG fallback sequence) and use a 12-second recovery timeout for missing completion receipts. An error, a tap streak that triggers a pout, or an explicit action change can take priority. Each toy approach triggers one burst, with a cooldown before the next approach.
 - **Desk toys:** Open **Actions → Play Toy** (sidebar) or **Play Toy** (desktop menu) to bring out the **Feather Wand** or **Yarn Ball**. Move your cursor near her to guide the feather or click the ball to nudge it; choose **Put Away** or double-click the pet to finish.
-- **Auto mode:** Install and enable the native plugin, then restart Antigravity so hooks keep poses synced even with the sidebar closed (without Antigravity, the desktop app still supports manual poses, headpats, and toys; both respect `GEMINI_CHAN_DATA_DIR`). In Auto, Gemini-chan brings out her holographic desk while coding, swipes floating panels during work, and waits 6–11 seconds between idle mini-actions (including **360° Spin** and **Wave Hi** under **Chill & Vibes**, each returning after its clip or 5.5 seconds).
+- **Auto mode:** Install and enable the native plugin, then restart Antigravity so hooks keep poses synced even with the sidebar closed (without Antigravity, the desktop app still supports manual poses, headpats, and toys; both respect an absolute `GEMINI_CHAN_DATA_DIR`). In Auto, Gemini-chan brings out her holographic desk while coding, swipes floating panels during work, and waits 6–11 seconds between idle mini-actions (including **360° Spin** and **Wave Hi** under **Chill & Vibes**, each returning after its clip or 5.5 seconds).
+- **Local routines:** Morning starts at 06:00, daytime at 11:00, evening at 17:00, and late night at 22:00. Local time shapes idle actions and greetings. Work and manual poses keep priority.
+
+### Outfits & Custom Skin Packs
+
+**Starlight Pajamas** is bundled out of the box—open **Outfit** in sidebar settings or the desktop menu to switch between **Auto** (wears pajamas automatically during late night from 22:00), **Default**, and **Starlight Pajamas**. To add your own custom skin pack, place its folder in `~/.antigravity-gemini-chan/packs/skins/` (or `packs/skins/` inside your custom data directory) and restart.
 
 ## Animation States
 
-![All 29 Gemini-chan animated states in a six-column, five-row grid](docs/images/states-showcase.png)
+![All 37 Gemini-chan animated states in a seven-column, six-row grid](docs/images/states-showcase.png)
 
-*One keyframe from each of Gemini-chan’s 29 animations.*
+*One representative frame from each of Gemini-chan’s 37 animations.*
 
 | State | When you’ll see it in Auto |
 | --- | --- |
@@ -139,7 +146,7 @@ node scripts/setup-desktop.mjs
 | `running` | Playtime with the feather wand or yarn ball. |
 | `done` | A short turn finishes successfully. |
 | `error` | A tool fails or the turn stops early. |
-| `low_quota` | A tracked model pool has less than 25% remaining and the agent is idle and awake. |
+| `low_quota` | The bound model pool has less than 25% remaining and the agent is idle and awake. |
 | `petting` | You left-click Gemini-chan. |
 | `pout_turn` | Three quick taps while she works, or five within six seconds while she is idle. |
 | `reset_hype` | A previously low model pool refills to 90% or more. |
@@ -150,6 +157,14 @@ node scripts/setup-desktop.mjs
 | `spin` | A successful turn used four or more tools. |
 | `wave` | Gemini-chan greets you at session start. |
 | `coffee`, `music`, `waiting`, `magic` | Short poses during quiet breaks or relevant work phases. |
+| `morning_stretch` | A morning stretch during idle time or on waking up. |
+| `noon_wrist_stretch` | A wrist break favored around lunchtime. |
+| `evening_lamp` | Gemini-chan lights her moon lamp as evening settles in. |
+| `bedtime_blanket` | She pulls up her star blanket at bedtime. |
+| `planet_flick` | She flicks a tiny orbiting planet during a quiet break. |
+| `pet_nuzzle` | She nuzzles your hand as a headpat reaction. |
+| `head_tilt_wait` | She tilts her head and listens while waiting. |
+| `quota_half` | She checks the star jar while the bound pool is between 25% and 50%. |
 
 The sidebar and desktop pet cycle through four related poses about every five seconds during sustained thinking, searching, reading, coding, or terminal work. Repeated calls in the same category keep the cycle going silently. Switching work categories gives the current pose at least 2.8 seconds on screen. After a tool error, Crunching has a single five-second recovery window, then the current work cycle resumes.
 
@@ -157,9 +172,20 @@ When you take out the Feather Wand, move the cursor near Gemini-chan to get her 
 
 **Quiet Bubbles** is on by default and spaces idle remarks about 90–150 seconds apart. Automatic task and quota announcements are deduplicated per conversation, and each bubble gets five seconds on screen before another automatic bubble can replace it. Petting and toy reactions can still respond immediately. Turn off **Automatic Bubbles** to mute announcements and idle remarks. Click either desktop ring to open or close its details, or click the other ring to switch.
 
+## Privacy & Scope
+
+Gemini-chan reads Antigravity data without modifying it and writes only its own local state and logs. It never uploads user data. Its only optional network request is an anonymous GitHub release check, which you can turn off in Settings.
+
+The project stays focused on being a lightweight WebM companion—it will not take over sending messages, starting chats, intercepting tool approvals, or bundle 3D/Live2D runtimes. For a heavier mini control center, feel free to fork this MIT repo.
+
+## Roadmap
+
+- **Local voice lines:** Optional pre-recorded short clips with independent volume, cooldowns, and custom voice packs.
+- **More WebM animations:** Expanded daily-life, idle, emotional, and quota-tier poses.
+
 ## Adding Your Own Quotes
 
-Create `custom-quotes.json` in `~/.antigravity-gemini-chan/` on macOS or Linux, or in `%USERPROFILE%\.antigravity-gemini-chan\` on Windows. If you set `GEMINI_CHAN_DATA_DIR`, use that folder. Each `states` key is an action ID. Bubbles draw from the corresponding state when an event or interaction triggers one.
+Create `custom-quotes.json` in `~/.antigravity-gemini-chan/` on macOS or Linux, or in `%USERPROFILE%\.antigravity-gemini-chan\` on Windows. If you set `GEMINI_CHAN_DATA_DIR` to an absolute path, use that folder. Each `states` key is an action ID. Bubbles draw from the corresponding state when an event or interaction triggers one.
 
 ```json
 {
@@ -170,7 +196,7 @@ Create `custom-quotes.json` in `~/.antigravity-gemini-chan/` on macOS or Linux, 
 }
 ```
 
-The original `states` and `ambient` entries extend the English pools. Add the same shape under `languages.zh` or `languages.ja` for Chinese or Japanese lines. Both views skip duplicates and blank entries. Reopen the pane or restart the desktop app to load your edits.
+The original `states` and `ambient` entries extend the English pools. Add the same shape under `languages.zh`, `languages["zh-TW"]`, or `languages.ja` for Simplified Chinese, Traditional Chinese, or Japanese lines. Both views skip duplicates and blank entries. Reopen the pane or restart the desktop app to load your edits.
 
 ## Adding Your Own States
 

@@ -1,12 +1,15 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { desktopLauncherPath, desktopRuntimeDir, writeJson } from './runtime-paths.mjs';
+import { desktopLauncherPath, desktopRuntimeDir, readRegularText, writeAtomic, writeJson } from './runtime-paths.mjs';
 
 const source = fileURLToPath(new URL('..', import.meta.url));
 const destination = join(homedir(), '.gemini', 'config', 'plugins', 'gemini-chan');
-const packageFiles = ['plugin.json', 'hooks.json', 'package.json', 'LICENSE', 'README.md', 'scripts', 'sidecars', 'desktop', 'assets', 'tests'];
+const packageFiles = [
+  'plugin.json', 'hooks.json', 'package.json', 'LICENSE', 'README.md', 'scripts', 'sidecars', 'desktop', 'assets', 'tests',
+  'docs/images/gemini-chan-preview.gif', 'docs/images/states-showcase.png'
+];
 const excluded = new Set(['.git', '.DS_Store', '.runtime', 'node_modules']);
 
 try {
@@ -16,6 +19,7 @@ try {
   if (copy) {
     mkdirSync(destination, { recursive: true });
     for (const entry of packageFiles) {
+      if (entry === 'hooks.json') continue;
       cpSync(join(source, entry), join(destination, entry), {
         recursive: true,
         filter: path => !excluded.has(basename(path))
@@ -24,12 +28,13 @@ try {
   }
 
   const runtime = dirname(desktopRuntimeDir);
-  mkdirSync(runtime, { recursive: true, mode: 0o700 });
-  writeFileSync(join(runtime, 'node-path'), process.execPath + '\n', { mode: 0o600 });
-  if (process.platform === 'win32') {
+  writeAtomic(join(runtime, 'node-path'), process.execPath + '\n');
+  if (copy || process.platform === 'win32') {
     const path = join(destination, 'hooks.json');
-    const hooks = readFileSync(path, 'utf8').replaceAll('./scripts/run-hook.sh', 'node ./scripts/hook-bridge.mjs');
-    writeFileSync(path, hooks);
+    const original = readRegularText(copy ? join(source, 'hooks.json') : path);
+    const hooks = process.platform === 'win32'
+      ? original.replaceAll('./scripts/run-hook.sh', 'node ./scripts/hook-bridge.mjs') : original;
+    if (copy || hooks !== original) writeAtomic(path, hooks);
   }
 
   const desktopDir = join(source, 'desktop');
