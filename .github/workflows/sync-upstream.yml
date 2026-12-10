@@ -2,7 +2,7 @@ name: Sync upstream into our fork
 
 on:
   push:
-    branches: [main]
+    branches: [main, automation/upstream-sync]
   schedule:
     - cron: "23 */6 * * *"
   workflow_dispatch:
@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   validate:
-    if: github.event_name == 'pull_request'
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/automation/upstream-sync') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -37,7 +37,7 @@ jobs:
         run: npm test
 
   sync:
-    if: github.event_name != 'pull_request'
+    if: ${{ github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/automation/upstream-sync') }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out our fork
