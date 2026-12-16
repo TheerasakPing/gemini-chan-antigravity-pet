@@ -97,8 +97,7 @@ export const thaiCopy = {
   'Quota refresh could not reach Gemini-chan.': 'ไม่สามารถเชื่อมต่อ Gemini-chan เพื่อรีเฟรชโควตา',
   'Gemini-chan could not save the change.': 'Gemini-chan บันทึกการเปลี่ยนแปลงไม่สำเร็จ',
   'Gemini-chan could not load its actions. Reopen the panel to try again.': 'Gemini-chan โหลดท่าทางไม่สำเร็จ ปิดแล้วเปิดแผงอีกครั้ง',
-  'Reconnecting to Gemini-chan…': 'กำลังเชื่อมต่อ Gemini-chan อีกครั้ง…'
-
+  'Reconnecting to Gemini-chan…': 'กำลังเชื่อมต่อ Gemini-chan อีกครั้ง…',
   'Auto · Follow Routine': 'อัตโนมัติ · ทำตามกิจวัตร',
   'Close': 'ปิด',
   'Sidebar': 'แถบด้านข้าง',
