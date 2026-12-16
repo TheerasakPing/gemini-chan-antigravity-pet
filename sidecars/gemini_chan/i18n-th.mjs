@@ -2,6 +2,7 @@ export const thaiCopy = {
   'Hide the desktop overlay temporarily': 'ซ่อนหน้าต่างลอยชั่วคราว',
   'Show the desktop overlay': 'แสดงหน้าต่างลอย',
   'Show the desktop pet': 'แสดงสัตว์เลี้ยงบนเดสก์ท็อป',
+  'Auto-Start with Antigravity': 'เปิดสัตว์เลี้ยงอัตโนมัติเมื่อเริ่ม Antigravity',
   'Reset Desktop Positions': 'คืนตำแหน่งหน้าต่างเดสก์ท็อป',
   'Ignore Reduced Motion': 'ไม่ใช้การตั้งค่าลดการเคลื่อนไหวของระบบ',
   'Edge Inset': 'ระยะเว้นขอบหน้าจอ',
