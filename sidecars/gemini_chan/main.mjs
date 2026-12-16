@@ -13,7 +13,7 @@ import { findHostAppDataDir } from '../../scripts/context-engine.mjs';
 import {
   claimAutoStartAttempt, claimRoutineGreeting, clearAutoStartDismissed, countRunningHookSessions, customQuotesPath, hookStatePath, quotaRefreshPath, quotaSnapshotPath, isConversationId,
   desktopMask, desktopRuntimeDir, desktopToyPath, displayKeys, readActiveConversation, readContextSnapshot, readHookState, readUnifiedConfig, recordDesktopHost, reportVisibleConversation,
-  readJson, readRegularText, setUnifiedConfig, settingsPath, toggleDesktopMask, withFileLock, writeAtomic, writeContextSnapshot, writeJson
+  readJson, readRegularText, setUnifiedConfig, settingsPath, toggleDesktopMask, unifiedConfigPath, withFileLock, writeAtomic, writeContextSnapshot, writeJson
 } from '../../scripts/runtime-paths.mjs';
 import { createContextSource } from './context.mjs';
 import { createConversationBubbles, createPetPokes, createSleepTaps, isPetting, isWorking } from './interactions.mjs';
@@ -671,7 +671,7 @@ app.api('/api/quota/refresh', async data => {
 let lastStopId = readJson(hookStatePath)?.lastStopEvent?.id;
 
 await app.run();
-if (process.env.GEMINI_CHAN_DISABLE_AUTOSTART !== '1') {
+if (process.env.GEMINI_CHAN_DISABLE_AUTOSTART !== '1' && readJson(unifiedConfigPath)) {
   const initialConfig = readUnifiedConfig();
   const status = desktopPet.status();
   if (initialConfig.autoStartDesktop && desktopMask(initialConfig) !== 0 &&
