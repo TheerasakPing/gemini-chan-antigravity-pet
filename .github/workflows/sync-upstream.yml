@@ -43,7 +43,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git checkout -B automation/upstream-sync origin/main
+          if git show-ref --verify --quiet refs/remotes/origin/automation/upstream-sync; then
+            echo "Starting from the existing integration branch."
+            git checkout -B automation/upstream-sync origin/automation/upstream-sync
+          else
+            echo "Integration branch does not exist; starting from fork main."
+            git checkout -B automation/upstream-sync origin/main
+          fi
           if git merge-base --is-ancestor upstream/main HEAD; then
             echo "needed=false" >> "$GITHUB_OUTPUT"
             exit 0
