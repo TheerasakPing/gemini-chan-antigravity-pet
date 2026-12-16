@@ -831,7 +831,7 @@ async function start() {
       { label: label(overlayHidden ? 'Show Desktop Window' : 'Hide Desktop Window'),
         accelerator: visibilityShortcut, click: toggleVisibility },
       { type: 'separator' },
-      { label: label('Close All Desktop Windows'), click: () => app.quit() }
+      { label: label('Close All Desktop Windows'), click: quitByUser }
     ]);
   }
 
