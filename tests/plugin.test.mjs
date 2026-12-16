@@ -6659,12 +6659,13 @@ test('desktop quota fallback refuses stale snapshots from another Google account
 });
 
 
+
 test('Thai localization covers every shared UI key and ships its current guide', () => {
   const localeSource = readFileSync(join(root, 'sidecars/gemini_chan/i18n.mjs'), 'utf8');
   const htmlSource = readFileSync(join(root, 'sidecars/gemini_chan/index.html'), 'utf8');
   const installerSource = readFileSync(join(root, 'scripts/install.mjs'), 'utf8');
   const guideSource = readFileSync(join(root, 'README.th.md'), 'utf8');
-  const sharedKeys = [...localeSource.matchAll(/^\s*'([^']+)'\s*:\s*\[/gm)].map(match => match[1]);
+  const sharedKeys = [...localeSource.matchAll(/'([^']+)'\s*:\s*\[/g)].map(match => match[1]);
   const htmlKeys = [...htmlSource.matchAll(/\bdata-(?:text|label|title)="([^"]+)"/g)]
     .map(match => match[1].replaceAll('&amp;', '&'));
   const missing = [...new Set([...sharedKeys, ...htmlKeys])]
