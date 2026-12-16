@@ -319,14 +319,15 @@ export function withFileLock(path, write) {
       Atomics.wait(lockWait, 0, 0, Math.min(5, remaining));
     }
   }
+  let owner;
   try {
     writeFileSync(fd, process.pid + ':' + Date.now());
-    const owner = fstatSync(fd);
+    owner = fstatSync(fd);
     return write();
   } finally {
     closeSync(fd);
     try {
-      if (sameLock(lock, owner)) unlinkSync(lock);
+      if (owner && sameLock(lock, owner)) unlinkSync(lock);
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
