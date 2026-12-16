@@ -39,6 +39,24 @@ npm --prefix desktop ci
 node scripts/install.mjs
 ~~~
 
+### ตรวจสอบ Desktop GUI บน Windows 11 จริง
+
+หลังติดตั้ง Dependency แล้ว ให้เปิด PowerShell ใน **Windows 11 Desktop Session ที่ลงชื่อเข้าใช้แล้ว** (ไม่ใช่ Windows Service หรือ Session ที่ไม่มีหน้าจอ) จากโฟลเดอร์ Repository แล้วรัน:
+
+~~~powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows-11-gui-smoke.ps1
+~~~
+
+สคริปต์จะตรวจ Windows build, Node.js, ติดตั้ง/เรียก Electron, เปิด Desktop Pet, ตรวจหน้าต่าง Native ที่มองเห็นได้, ตรวจ Log ของ Renderer และปิดโปรแกรมอย่างสะอาด ข้อมูลทดสอบถูกแยกไว้ในโฟลเดอร์ชั่วคราวและไม่แก้การตั้งค่า Gemini-chan ที่ใช้งานจริง
+
+ผลที่ผ่านต้องแสดง:
+
+~~~text
+PASS: Windows 11 native GUI startup, visible window, renderer initialization, and clean shutdown.
+~~~
+
+หากไม่ผ่าน ให้เก็บข้อความ Error และไฟล์ `desktop.log` ในโฟลเดอร์ชั่วคราวเพื่อใช้วิเคราะห์ก่อนเผยแพร่
+
 หาก PowerShell ปฏิเสธการเรียกใช้สคริปต์ติดตั้ง ให้ใช้คำสั่ง:
 
 ~~~powershell
