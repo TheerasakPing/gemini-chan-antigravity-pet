@@ -150,6 +150,7 @@ async function start() {
     const page = window.webContents;
     const input = createOverlayInput(window, inputShape);
     const overlay = { kind, window, page, input, loading: true, reloadAttempts: 0 };
+    window.on('closed', () => input.dispose?.());
     overlays.set(kind, overlay);
     page.on('will-navigate', event => event.preventDefault());
     page.setWindowOpenHandler(() => ({ action: 'deny' }));
