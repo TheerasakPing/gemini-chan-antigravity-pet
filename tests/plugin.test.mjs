@@ -2529,7 +2529,7 @@ test('Context maps Gemini 4 Neon and refreshes plugin skill counts after ten sec
   const target = engine.select('neon', appData);
   const first = engine.read(target);
   assert.equal(first.model, 'gemini-4-neon-high');
-  assert.equal(first.modelLabel, 'Gemini 4 Neon High');
+  assert.equal(first.modelLabel, 'Gemini 4 Neon');
   assert.equal(first.skillsCount, 3);
   skill(plugins, 'two');
   now += 9999;
@@ -4452,7 +4452,7 @@ test('sidebar renders desktop control and update preferences and wires their act
 
   const browserScript = readFileSync(join(root, 'sidecars/gemini_chan/app.js'), 'utf8').replace(/^import .+;$/gm, '');
   runInNewContext(browserScript, {
-    createLruCache,
+    createLruCache, createLoopBoundary,
     actionLabel, contextTooltip, normalizeLanguage, t: translate, createQuotePicker, createSoundPlayer, createQuoteThrottle,
     contextReadouts, contextTokenCount, renderContextBreakdown,
     normalizeWeeklyQuotaDays, normalizeWeeklyQuotaSegments, quotaMeterCopy, renderQuotaMeter,
@@ -6576,7 +6576,7 @@ test('loop boundary defers non-urgent changes until the active video reaches its
   const switches = [];
   const boundary = createLoopBoundary(target => switches.push(target));
   const element = { duration: 8, currentTime: 3, playbackRate: 1, loop: true, paused: false, ended: false };
-  const front = { element, action: { id: 'idle', video: 'idle.webm' }, token: undefined };
+  const front = { element, action: { id: 'reading', video: 'reading.webm' }, token: undefined };
   const target = { action: { id: 'coding', video: 'coding.webm' }, token: 'one-shot' };
   assert.equal(boundary.defer(front, target, { moving: true }), true);
   assert.equal(element.loop, false);
