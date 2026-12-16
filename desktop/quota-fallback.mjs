@@ -79,10 +79,11 @@ export function createDesktopQuotaPoller({
   activeConversationFile = join(dirname(stateFile), 'active-conversation.json'),
   fetchQuota = fetchAgyQuota, home = homedir(), env = process.env, discoverUsageHomes,
   clock = Date.now, sidecarFreshMs = 20_000, refreshIntervalMs = quotaRefreshIntervalMs,
-  retryIntervalMs = 60_000, watchIntervalMs = 500
+  retryIntervalMs = 60_000, watchIntervalMs = 500,
+  readAccountFingerprint = readAntigravityAccountFingerprint
 } = {}) {
   let quota = emptyQuota, lastAvailableQuota = emptyQuota, quotaUpdatedAt = 0, lastBusy = 0, resetUntil = 0;
-  let accountFingerprint = readAntigravityAccountFingerprint();
+  let accountFingerprint = readAccountFingerprint();
   let inFlight = null, activeAbort = null, queued = false, stopped = false, stateWatcher, timer, retryTimer;
   const listUsageHomes = discoverUsageHomes ?? (() => discoverIsolatedUsageHomes({ stateFile, home, env }));
 
@@ -104,7 +105,7 @@ export function createDesktopQuotaPoller({
   function refresh({ force = false } = {}) {
     if (stopped) return Promise.resolve(false);
     const now = clock();
-    const currentFingerprint = readAntigravityAccountFingerprint();
+    const currentFingerprint = readAccountFingerprint();
     if (currentFingerprint !== accountFingerprint) {
       accountFingerprint = currentFingerprint;
       quota = lastAvailableQuota = emptyQuota;
@@ -153,7 +154,7 @@ export function createDesktopQuotaPoller({
           retryTimer.unref?.();
         }
         const afterNow = clock();
-        const afterFingerprint = readAntigravityAccountFingerprint();
+        const afterFingerprint = readAccountFingerprint();
         if (afterFingerprint !== accountFingerprint) {
           accountFingerprint = afterFingerprint;
           quota = lastAvailableQuota = emptyQuota;
