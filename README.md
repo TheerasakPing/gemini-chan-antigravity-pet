@@ -251,6 +251,6 @@ The equivalent npm command is `npm run desktop -- start`. Enable **Auto-Start wi
 To validate the installed Electron binary without opening the desktop UI, run:
 
 ```powershell
-npm --prefix desktop exec -- electron --version
+npx --prefix desktop electron --version
 ```
 
