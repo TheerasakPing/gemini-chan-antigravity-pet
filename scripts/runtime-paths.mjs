@@ -561,7 +561,11 @@ export function readRegularText(path) {
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const opened = fstatSync(fd);
-    if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino) {
+    const sameIdentity = opened.dev === entry.dev && opened.ino === entry.ino;
+    const sameWindowsMetadata = process.platform === 'win32' && opened.size === entry.size &&
+      opened.mtimeMs === entry.mtimeMs && opened.ctimeMs === entry.ctimeMs &&
+      opened.birthtimeMs === entry.birthtimeMs;
+    if (!opened.isFile() || (!sameIdentity && !sameWindowsMetadata)) {
       throw new Error('File changed while opening');
     }
     return readFileSync(fd, 'utf8');
