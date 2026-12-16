@@ -23,6 +23,7 @@ import { baseSize, desktopAnchorPoint, dockedRingPoint, petNearHorizontalEdge, p
 import { createLogger } from './logger.mjs';
 import { characterPack, createAntigravityAdapter } from './adapters/antigravity.mjs';
 import { formatQuotaAlert, formatQuotaReport } from './quota.mjs';
+import { createDesktopQuotaPoller } from './quota-fallback.mjs';
 import { createConversationBubbles, createPetPokes, createSleepTaps, createToyPlay, isPetting, isWorking } from '../sidecars/gemini_chan/interactions.mjs';
 import { bubbleDurationMs, minDisplayMs } from './quote-throttle.mjs';
 import { actionLabel, languages, quotaName, t } from '../sidecars/gemini_chan/i18n.mjs';
@@ -69,6 +70,7 @@ async function start() {
   const character = loadCharacter({ ...characterPack, skin: presentation.skin }, log);
   let assets = character;
   const source = createAntigravityAdapter(character);
+  const quotaPoller = createDesktopQuotaPoller();
   let actions = new Map(character.actions.map(action => [action.id, action]));
   const actionIds = new Set(actions.keys());
   const settings = {
@@ -1065,9 +1067,11 @@ async function start() {
     if (!overlayHidden || Date.now() - lastUpdate >= 2000) update();
   }, 300);
   const toyWatcher = watchFile(desktopToyPath, { interval: 100, persistent: false }, () => update());
+  quotaPoller.start();
   app.once('before-quit', () => {
     configMonitor.close();
     toyWatcher.stop();
+    quotaPoller.stop();
   });
 
   try {
