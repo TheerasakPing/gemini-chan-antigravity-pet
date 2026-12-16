@@ -37,7 +37,7 @@ function sameFile(left, right) {
   if (left.dev === right.dev && left.ino === right.ino) return true;
   // Windows may expose a zero file index for handles on some filesystems.
   // Fall back to the full stable metadata tuple, never just size or mtime.
-  return process.platform === 'win32' && left.dev === right.dev && left.size === right.size &&
+  return process.platform === 'win32' && left.size === right.size &&
     left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs && left.birthtimeNs === right.birthtimeNs;
 }
 
