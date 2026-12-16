@@ -267,8 +267,12 @@ function migrateConfig(path, legacyDesktop, stored) {
   });
 }
 
+function isWindowsPlatform() {
+  return process.platform === 'win32' || process.env.OS === 'Windows_NT';
+}
+
 function isWindowsLockContention(error) {
-  return process.platform === 'win32' && ['EACCES', 'EPERM', 'EBUSY'].includes(error.code);
+  return isWindowsPlatform() && ['EACCES', 'EPERM', 'EBUSY'].includes(error.code);
 }
 
 function reclaimLock(lock) {
@@ -281,7 +285,7 @@ function reclaimLock(lock) {
       try { process.kill(pid, 0); }
       catch (error) {
         // Windows does not consistently support signal 0 for the current process.
-        stale = error.code === 'ESRCH' && !(process.platform === 'win32' && pid === process.pid);
+        stale = error.code === 'ESRCH' && !(isWindowsPlatform() && pid === process.pid);
       }
     } else {
       stale = Date.now() - (Number.isFinite(writtenAt) && writtenAt > 0 ? writtenAt : owner.mtimeMs) > 2000;
@@ -554,7 +558,7 @@ export function readRegularText(path) {
   try {
     const opened = fstatSync(fd);
     const sameIdentity = opened.dev === entry.dev && opened.ino === entry.ino;
-    const sameWindowsMetadata = process.platform === 'win32' && opened.size === entry.size &&
+    const sameWindowsMetadata = isWindowsPlatform() && opened.size === entry.size &&
       opened.mtimeMs === entry.mtimeMs && opened.ctimeMs === entry.ctimeMs &&
       opened.birthtimeMs === entry.birthtimeMs;
     if (!opened.isFile() || (!sameIdentity && !sameWindowsMetadata)) {
