@@ -20,9 +20,13 @@ function matches(value, pattern) {
   return typeof value === 'string' && pattern.exec(value)?.[0] === value;
 }
 
+function isWindowsFilesystem() {
+  return process.platform === 'win32' || process.env.OS === 'Windows_NT';
+}
+
 function samePath(left, right) {
   const a = resolve(left), b = resolve(right);
-  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  return isWindowsFilesystem() ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
 function skinFile(path, limit) {
@@ -37,7 +41,7 @@ function sameFile(left, right) {
   if (left.dev === right.dev && left.ino === right.ino) return true;
   // Windows may expose a zero file index for handles on some filesystems.
   // Fall back to the full stable metadata tuple, never just size or mtime.
-  return process.platform === 'win32' && left.size === right.size &&
+  return isWindowsFilesystem() && left.size === right.size &&
     left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs && left.birthtimeNs === right.birthtimeNs;
 }
 
