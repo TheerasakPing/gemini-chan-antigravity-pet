@@ -42,6 +42,7 @@ import { characterHitRegions, desktopWindowSize, dockedRingPoint, petNearHorizon
   placeRingWindow, positionForSideChange, ringRadius, ringReportPlacement, sidebarWidth, visibleDesktopElements } from '../desktop/layout.mjs';
 import { createOverlayInput, popupOverlayMenu } from '../desktop/overlay-input.mjs';
 import { createLogger } from '../desktop/logger.mjs';
+import { createDesktopQuotaPoller, hasActiveSidecarQuota } from '../desktop/quota-fallback.mjs';
 import { formatQuotaAlert, formatQuotaReport, trackQuotaStep } from '../desktop/quota.mjs';
 import { bubbleRemaining, createQuoteThrottle, minDisplayMs } from '../desktop/quote-throttle.mjs';
 
@@ -6620,4 +6621,39 @@ test('installer discovers T3 Code ACP configs and registers the plugin without r
   assert.deepEqual(updated.entries[1], { path: pluginsRoot, include_only: ['other', 'gemini-chan'], exclude: ['blocked'] });
   registerPluginInConfig(configDir, pluginsRoot, { home });
   assert.equal(readJson(manifestPath).entries.length, 2);
+});
+
+
+test('desktop quota fallback refuses stale snapshots from another Google account', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'gemini-quota-fallback-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const quotaFile = join(directory, 'quota-snapshot.json');
+  const stateFile = join(directory, 'state.json');
+  let now = 100_000, fingerprint = 'account-a', fetches = 0;
+  const staleQuota = { available: true, windows: { gemini5h: { fraction: 0.9 } } };
+  writeJson(quotaFile, {
+    quota: staleQuota, quotaUpdatedAt: now, source: 'sidecar',
+    accountFingerprint: 'account-b', updatedAt: now
+  });
+  assert.equal(hasActiveSidecarQuota(readJson(quotaFile), now, 20_000, 'account-a'), false);
+  assert.equal(hasActiveSidecarQuota(readJson(quotaFile), now, 20_000, 'account-b'), true);
+  const poller = createDesktopQuotaPoller({
+    quotaFile, stateFile, activeConversationFile: join(directory, 'active-conversation.json'),
+    clock: () => now, readAccountFingerprint: () => fingerprint,
+    discoverUsageHomes: () => [], fetchQuota: async () => {
+      fetches++;
+      return { available: true, windows: { gemini5h: { fraction: fingerprint === 'account-a' ? 0.4 : 0.2 } } };
+    }
+  });
+  await poller.refresh({ force: true });
+  assert.equal(fetches, 1);
+  assert.equal(readJson(quotaFile).accountFingerprint, 'account-a');
+  assert.equal(readJson(quotaFile).quota.windows.gemini5h.fraction, 0.4);
+  fingerprint = 'account-b';
+  now += 1000;
+  await poller.refresh({ force: true });
+  assert.equal(fetches, 2);
+  assert.equal(readJson(quotaFile).accountFingerprint, 'account-b');
+  assert.equal(readJson(quotaFile).quota.windows.gemini5h.fraction, 0.2);
+  poller.stop();
 });
