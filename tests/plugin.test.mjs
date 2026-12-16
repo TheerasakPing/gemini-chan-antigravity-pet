@@ -11,6 +11,7 @@ import { runInNewContext } from 'node:vm';
 import { createLruCache } from '../scripts/lru-cache.mjs';
 import { createLoopBoundary } from '../scripts/loop-boundary.mjs';
 import { parseDesktopCliArgs, runDesktopCli } from '../scripts/start-desktop.mjs';
+import { discoverT3CodeConfigDirs, parseInstallArgs, registerPluginInConfig } from '../scripts/install.mjs';
 import { resolveCharacterAssets } from '../scripts/asset-resolver.mjs';
 import { contextReadouts, contextTokenCount, renderContextBreakdown } from '../scripts/context-display.mjs';
 import { createPoseScheduler, leasedWork, minPoseDwellMs, workLeaseMs, workPoseMs, workToIdleHoldMs } from '../scripts/pose-scheduler.mjs';
@@ -6593,4 +6594,30 @@ test('covered work clips reset the pose cycle before the next work animation', (
   assert.equal(pose('coding', 1000, { covered: true }), 'coding');
   assert.equal(pose('coding', 1001), 'coding');
   assert.notEqual(pose('coding', 7000), 'coding');
+});
+
+
+test('installer discovers T3 Code ACP configs and registers the plugin without replacing existing entries', t => {
+  const home = mkdtempSync(join(tmpdir(), 'gemini-t3-install-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const configDir = join(home, '.t3', 'userdata', 'providers', 'antigravity', 'default', 'config');
+  const pluginsRoot = join(home, '.gemini', 'config', 'plugins');
+  mkdirSync(configDir, { recursive: true });
+  const discovered = discoverT3CodeConfigDirs({ home, env: {} });
+  assert.deepEqual(discovered, [configDir]);
+  assert.deepEqual(parseInstallArgs(['--no-t3-code', '--register-config', configDir]), {
+    registerConfigs: [configDir], t3Code: false, help: false
+  });
+  const manifestPath = join(configDir, 'plugins.json');
+  writeJson(manifestPath, { entries: [
+    { path: join(home, 'other-plugins'), include_only: ['other'] },
+    { path: pluginsRoot, include_only: ['other'], exclude: ['gemini-chan', 'blocked'] }
+  ], custom: true });
+  assert.equal(registerPluginInConfig(configDir, pluginsRoot, { home }), manifestPath);
+  const updated = readJson(manifestPath);
+  assert.equal(updated.custom, true);
+  assert.deepEqual(updated.entries[0], { path: join(home, 'other-plugins'), include_only: ['other'] });
+  assert.deepEqual(updated.entries[1], { path: pluginsRoot, include_only: ['other'], exclude: ['blocked'] });
+  registerPluginInConfig(configDir, pluginsRoot, { home });
+  assert.equal(readJson(manifestPath).entries.length, 2);
 });
