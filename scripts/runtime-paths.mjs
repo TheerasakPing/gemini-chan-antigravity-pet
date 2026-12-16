@@ -267,25 +267,11 @@ function migrateConfig(path, legacyDesktop, stored) {
   });
 }
 
-function sameLock(lock, owner) {
-  const current = statSync(lock, { throwIfNoEntry: false });
-  if (!current) return false;
-  if (current.ino === owner.ino && current.dev === owner.dev &&
-      (process.platform !== 'win32' || current.ino !== 0)) return true;
-  // Some Windows filesystems expose different/zero file indexes for path and handle stats.
-  return process.platform === 'win32' && current.size === owner.size &&
-    current.mtimeMs === owner.mtimeMs && current.ctimeMs === owner.ctimeMs &&
-    current.birthtimeMs === owner.birthtimeMs;
-}
-
-function isWindowsLockContention(error) {
-  return process.platform === 'win32' && ['EACCES', 'EPERM', 'EBUSY'].includes(error.code);
-}
-
 function reclaimLock(lock) {
   try {
     const owner = statSync(lock);
-    const [pid, writtenAt] = readFileSync(lock, 'utf8').split(':').map(Number);
+    const content = readFileSync(lock, 'utf8');
+    const [pid, writtenAt] = content.split(':').map(Number);
     let stale = false;
     if (Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff) {
       try { process.kill(pid, 0); }
@@ -296,7 +282,9 @@ function reclaimLock(lock) {
     } else {
       stale = Date.now() - (Number.isFinite(writtenAt) && writtenAt > 0 ? writtenAt : owner.mtimeMs) > 2000;
     }
-    if (stale && sameLock(lock, owner)) unlinkSync(lock);
+    // Compare the complete owner token before unlinking; Windows file IDs from
+    // path stats and open handles are not consistent across all filesystems.
+    if (stale && readFileSync(lock, 'utf8') === content) unlinkSync(lock);
   } catch (error) {
     if (error.code !== 'ENOENT' && !isWindowsLockContention(error)) throw error;
   }
@@ -319,15 +307,15 @@ export function withFileLock(path, write) {
       Atomics.wait(lockWait, 0, 0, Math.min(5, remaining));
     }
   }
-  let owner;
+  let ownerToken;
   try {
-    writeFileSync(fd, process.pid + ':' + Date.now());
-    owner = fstatSync(fd);
+    ownerToken = process.pid + ':' + Date.now() + ':' + (++writeSequence);
+    writeFileSync(fd, ownerToken);
     return write();
   } finally {
     closeSync(fd);
     try {
-      if (owner && sameLock(lock, owner)) unlinkSync(lock);
+      if (ownerToken && readFileSync(lock, 'utf8') === ownerToken) unlinkSync(lock);
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
