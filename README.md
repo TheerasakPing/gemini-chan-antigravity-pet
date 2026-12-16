@@ -218,3 +218,38 @@ Character art and updates from [@OrangeOrcaDraws on X](https://x.com/OrangeOrcaD
 ## License
 
 Code is [MIT](LICENSE) © 2026 OrangeOrcaDraws. Original character art and previews are available for non-commercial use with credit to @OrangeOrcaDraws. See [LICENSE](LICENSE) for details.
+
+## Windows 11 desktop setup
+
+Requirements: Windows 11 and Node.js 22.12 or newer.
+
+From the repository directory, install the Electron runtime and register the plugin:
+
+```powershell
+npm --prefix desktop ci
+node scripts/install.mjs
+```
+
+The installer registers Gemini-chan with the standard Antigravity plugin directory and any detected T3 Code Antigravity provider configurations. To register an additional ACP config directory explicitly:
+
+```powershell
+node scripts/install.mjs --register-config "$env:APPDATA\T3Code\providers\antigravity\config"
+```
+
+Start or control the desktop pet from PowerShell:
+
+```powershell
+node scripts/start-desktop.mjs start
+node scripts/start-desktop.mjs status --json
+node scripts/start-desktop.mjs stop
+node scripts/start-desktop.mjs toggle
+```
+
+The equivalent npm command is `npm run desktop -- start`. Enable **Auto-Start with Antigravity** in Desktop Display settings to launch the pet automatically with the Antigravity host. The Windows taskbar icon is controlled separately by **Show Taskbar Icon**.
+
+To validate the installed Electron binary without opening the desktop UI, run:
+
+```powershell
+npm --prefix desktop exec -- electron --version
+```
+
