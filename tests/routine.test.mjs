@@ -63,6 +63,12 @@ test('routine ambient weights use only the current pool and respect context', ()
   assert.equal(pick(['coffee', 'planet_flick', 'head_tilt_wait'], { lastActionId: 'coffee' }), 'planet_flick');
   assert.equal(pick(['head_tilt_wait']), 'head_tilt_wait');
   assert.equal(pick(['coffee'], { lastActionId: 'coffee', quotaTier: 'half' }), 'coffee');
+  assert.equal(pickRoutineAmbient(makeActions('low_quota', 'notes'), {
+    routine: routineAt(15), quotaTier: 'low', lastActionId: 'notes'
+  }, () => 0)?.id, 'low_quota');
+  assert.equal(pickRoutineAmbient(makeActions('low_quota', 'notes'), {
+    routine: routineAt(15), quotaTier: 'normal', lastActionId: 'low_quota'
+  }, () => 0)?.id, 'notes');
   assert.equal(pick([]), undefined);
 });
 
