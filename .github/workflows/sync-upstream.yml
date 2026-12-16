@@ -82,8 +82,7 @@ jobs:
           # Preserve fork-owned behavior on overlapping lines (Thai localization,
           # Google-account quota isolation, and fork configuration). Non-overlapping
           # upstream changes are still merged.
-          FORK_BASE="$(git merge-base upstream/main HEAD)"
-          if ! git merge --no-edit --no-ff -X ours upstream/main; then
+          if ! git merge --no-edit --no-ff upstream/main; then
             conflicts="$(git diff --name-only --diff-filter=U || true)"
             git merge --abort
             echo "conflict=true" >> "$GITHUB_OUTPUT"
@@ -100,18 +99,6 @@ jobs:
             printf '%s\n' "$conflicts" > /tmp/upstream-conflicts.txt
             exit 0
           fi
-
-          # Keep every file intentionally changed by the fork at its validated
-          # pre-merge version. Upstream-only files and files untouched by the fork
-          # still flow in; custom behavior is ported deliberately rather than overwritten.
-          while IFS= read -r -d '' path; do
-            if git cat-file -e "HEAD^1:$path" 2>/dev/null; then
-              git checkout HEAD^1 -- "$path"
-            else
-              git rm -f -- "$path" || true
-            fi
-          done < <(git diff --name-only -z "$FORK_BASE" HEAD^1)
-          git add -A
 
           node --input-type=module - "$OUR_VERSION" "$OUR_REPOSITORY" <<'NODE'
           import fs from 'node:fs';
