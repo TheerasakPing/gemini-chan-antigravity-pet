@@ -7,7 +7,7 @@ import {
   markAutoStartDismissed,
   unifiedConfigPath, readJson, readUnifiedConfig, resetDesktopPositions, setUnifiedConfig, watchUnifiedConfig, writeJson
 } from '../scripts/runtime-paths.mjs';
-import { clearDesktopRecord, desktopHeartbeatIntervalMs, sameDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
+import { clearDesktopRecord, currentDesktopHost, desktopHeartbeatIntervalMs, sameDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
 import { createCompactionTracker } from '../scripts/context-engine.mjs';
 import { readSkinMedia } from '../scripts/asset-resolver.mjs';
 import { evaluateRoutine } from '../scripts/routine.mjs';
@@ -141,11 +141,12 @@ async function start() {
       ...baseSize, title: character.name, icon: character.logoPath,
       transparent: true, backgroundColor: '#00000000', frame: false, hasShadow: false,
       resizable: false, maximizable: false, fullscreenable: false,
-      focusable: false, thickFrame: false, skipTaskbar: win || !presentation.showDockIcon, show: false,
+      focusable: false, thickFrame: false, skipTaskbar: !presentation.showDockIcon, show: false,
       ...(mac && { type: 'panel', enableLargerThanScreen: true }),
       webPreferences: { preload: localFile('./preload.cjs'), partition: 'overlay-' + kind,
         sandbox: true, contextIsolation: true, nodeIntegration: false }
     });
+    if (win) window.setSkipTaskbar(true);
     const page = window.webContents;
     const input = createOverlayInput(window, inputShape);
     const overlay = { kind, window, page, input, loading: true, reloadAttempts: 0 };
@@ -600,7 +601,7 @@ async function start() {
           snapshot.hookOneShotToken || poke || normal === 'reset_hype') ||
         poke?.id === 'pout_turn' && (previousClip?.id === 'sweat' || isPetting(previousClip?.id))
     });
-    if (clip && clip !== previousClip) source.coverPose();
+    if (clip && clip !== previousClip) source.coverPose?.();
     const toyState = toyEligible && !clip ? 'idle' : 'busy';
     const id = dragAction(drag, clip?.id ?? (candidate?.id === normal ? 'idle' : normal));
     const normalAction = actions.get(id) ?? actions.get(source.idleAction) ?? assets.actions[0];
