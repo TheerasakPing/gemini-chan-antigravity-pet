@@ -6617,7 +6617,7 @@ test('installer discovers T3 Code ACP configs and registers the plugin without r
   const updated = readJson(manifestPath);
   assert.equal(updated.custom, true);
   assert.deepEqual(updated.entries[0], { path: join(home, 'other-plugins'), include_only: ['other'] });
-  assert.deepEqual(updated.entries[1], { path: pluginsRoot, include_only: ['other'], exclude: ['blocked'] });
+  assert.deepEqual(updated.entries[1], { path: pluginsRoot, include_only: ['other', 'gemini-chan'], exclude: ['blocked'] });
   registerPluginInConfig(configDir, pluginsRoot, { home });
   assert.equal(readJson(manifestPath).entries.length, 2);
 });
