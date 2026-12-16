@@ -60,6 +60,7 @@ export function createActionPlayback(settings, clock = Date.now, { actions = [],
     get selected() { return preview?.id ?? settings.pinned ?? null; },
     get oneShotToken() { return preview?.token ?? ambient?.token ?? sleepEdgeToken ?? hookToken; },
     get sleepEdgeToken() { return sleepEdgeToken; },
+    get ambientToken() { return ambient?.token; },
     get ambientVideoToken() { return ambient?.video ? ambient.token : undefined; },
     select(id, { oneShot = false } = {}) {
       clearAmbient();
