@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { evaluateRoutine } from './routine.mjs';
 import { isSkinSelection, skinPacksDir } from './runtime-paths.mjs';
@@ -20,16 +20,25 @@ function matches(value, pattern) {
   return typeof value === 'string' && pattern.exec(value)?.[0] === value;
 }
 
+function samePath(left, right) {
+  const a = resolve(left), b = resolve(right);
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
 function skinFile(path, limit) {
   const stat = lstatSync(path, { bigint: true });
-  if (!stat.isFile() || stat.nlink !== 1n || stat.size > limit || realpathSync(path) !== path) {
+  if (!stat.isFile() || stat.nlink !== 1n || stat.size > limit || !samePath(realpathSync(path), path)) {
     throw new Error('Invalid skin file: ' + basename(path));
   }
   return stat;
 }
 
 function sameFile(left, right) {
-  return left.dev === right.dev && left.ino === right.ino;
+  if (left.dev === right.dev && left.ino === right.ino) return true;
+  // Windows may expose a zero file index for handles on some filesystems.
+  // Fall back to the full stable metadata tuple, never just size or mtime.
+  return process.platform === 'win32' && left.dev === right.dev && left.size === right.size &&
+    left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs && left.birthtimeNs === right.birthtimeNs;
 }
 
 function readSkinFile(path, limit, expected) {
@@ -76,7 +85,7 @@ function scanSkinPackDirectory(directory, packs, log) {
     root = realpathSync(directory);
     // Resolve the parent directory first, then require real directories for the skin pack folder.
     const parent = dirname(directory);
-    if (root !== join(realpathSync(dirname(parent)), basename(parent), basename(directory)) ||
+    if (!samePath(root, join(realpathSync(dirname(parent)), basename(parent), basename(directory))) ||
         lstatSync(parent).isSymbolicLink() || lstatSync(directory).isSymbolicLink()) {
       throw new Error('Skin directory resolves outside its expected location');
     }
@@ -91,7 +100,7 @@ function scanSkinPackDirectory(directory, packs, log) {
     if ((!entry.isDirectory() && !entry.isSymbolicLink()) || !isSkinSelection(id) || id === 'auto' || id === 'default') continue;
     try {
       const directory = join(root, id);
-      if (!entry.isDirectory() || realpathSync(directory) !== directory) throw new Error('Invalid skin directory');
+      if (!entry.isDirectory() || !samePath(realpathSync(directory), directory)) throw new Error('Invalid skin directory');
       const names = readdirSync(directory, { withFileTypes: true });
       if (!names.some(entry => entry.name === 'pack.json')) throw new Error('Missing pack.json');
       const files = new Map();
@@ -166,7 +175,7 @@ export function resolveDefaultFile(directory, file, pattern, kind) {
   if (!matches(file, pattern)) throw new Error('Invalid character ' + kind + ': ' + file);
   const path = join(directory, file);
   if (!statSync(path, { throwIfNoEntry: false })?.isFile()) return;
-  if (dirname(realpathSync(path)) !== realpathSync(directory)) {
+  if (!samePath(dirname(realpathSync(path)), realpathSync(directory))) {
     throw new Error('Invalid character ' + kind + ': ' + file);
   }
   return path;
