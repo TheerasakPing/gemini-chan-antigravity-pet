@@ -502,7 +502,7 @@ function browserAppBundle() {
   return () => {
     try {
       const parts = ['i18n-th.mjs', 'i18n.mjs', 'quotes.mjs', 'sfx.mjs', 'quota-format.mjs', '../../scripts/context-display.mjs',
-        '../../desktop/quote-throttle.mjs', '../../scripts/lru-cache.mjs', 'app.js']
+        '../../desktop/quote-throttle.mjs', '../../scripts/lru-cache.mjs', '../../scripts/loop-boundary.mjs', 'app.js']
         .map(file => strip(readFileSync(new URL('./' + file, import.meta.url), 'utf8')));
       const body = '(() => {\n"use strict";\n' + parts.join('\n') + '\n})();\n';
       return new Response(body, { contentType: mime['.js'], headers: noStore });
