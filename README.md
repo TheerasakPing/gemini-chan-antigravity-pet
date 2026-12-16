@@ -233,7 +233,8 @@ node scripts/install.mjs
 The installer registers Gemini-chan with the standard Antigravity plugin directory and any detected T3 Code Antigravity provider configurations. To register an additional ACP config directory explicitly:
 
 ```powershell
-node scripts/install.mjs --register-config "$env:APPDATA\T3Code\providers\antigravity\config"
+$configDir = "C:\path\to\your\antigravity\config" # Replace with the actual T3 Code config directory
+node scripts/install.mjs --register-config $configDir
 ```
 
 Start or control the desktop pet from PowerShell:
