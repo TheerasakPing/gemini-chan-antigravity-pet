@@ -3450,7 +3450,7 @@ test('desktop shares the 90s work lease and keeps logical work separate from sil
   now++;
   assert.equal(leasedWork(start, now), null);
   assert.equal(playback.resolve(get()), lastPose);
-  now += 2200;
+  now += Math.max(2200, minPoseDwellMs);
   assert.equal(playback.resolve(get()), 'idle');
 });
 
