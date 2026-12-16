@@ -54,15 +54,7 @@ function readSkinFile(path, limit, expected) {
     const afterPath = skinFile(path, limit);
     if (!opened.isFile() || opened.nlink !== 1n || opened.size > limit ||
         !sameFile(opened, stat) || !sameFile(opened, afterPath)) {
-      throw new Error('Skin file changed while opening ' + JSON.stringify({
-        opened: { nlink: String(opened.nlink), size: String(opened.size), dev: String(opened.dev), ino: String(opened.ino),
-          mtimeNs: String(opened.mtimeNs), ctimeNs: String(opened.ctimeNs), birthtimeNs: String(opened.birthtimeNs) },
-        before: { nlink: String(stat.nlink), size: String(stat.size), dev: String(stat.dev), ino: String(stat.ino),
-          mtimeNs: String(stat.mtimeNs), ctimeNs: String(stat.ctimeNs), birthtimeNs: String(stat.birthtimeNs) },
-        after: { nlink: String(afterPath.nlink), size: String(afterPath.size), dev: String(afterPath.dev), ino: String(afterPath.ino),
-          mtimeNs: String(afterPath.mtimeNs), ctimeNs: String(afterPath.ctimeNs), birthtimeNs: String(afterPath.birthtimeNs) },
-        sameBefore: sameFile(opened, stat), sameAfter: sameFile(opened, afterPath)
-      }));
+      throw new Error('Skin file changed while opening');
     }
     const buffer = Buffer.allocUnsafe(Number(opened.size));
     let length = 0;
