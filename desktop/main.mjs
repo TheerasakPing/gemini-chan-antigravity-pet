@@ -3,7 +3,8 @@ import { watchFile } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  claimRoutineGreeting, desktopMask, desktopPidPath, desktopPositionKeys, desktopQuitPath, desktopScales, desktopToyPath,
+  claimRoutineGreeting, clearAutoStartDismissed, desktopHostPath, desktopMask, desktopPidPath, desktopPositionKeys, desktopQuitPath, desktopScales, desktopToyPath,
+  markAutoStartDismissed,
   unifiedConfigPath, readJson, readUnifiedConfig, resetDesktopPositions, setUnifiedConfig, watchUnifiedConfig, writeJson
 } from '../scripts/runtime-paths.mjs';
 import { clearDesktopRecord, desktopHeartbeatIntervalMs, sameDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
@@ -16,6 +17,7 @@ import { loadCharacter } from './character-loader.mjs';
 import { usesWindowShape } from './hit-test.mjs';
 import { createOverlayInput, popupOverlayMenu } from './overlay-input.mjs';
 import { connectX11InputShape } from './x11-input-shape.mjs';
+import { createTaskbarHost } from './taskbar-host.mjs';
 import { baseSize, desktopAnchorPoint, dockedRingPoint, petNearHorizontalEdge, placeDesktopWindow,
   placeRingPair, placeRingWindow, sidebarWidth, visibleDesktopElements } from './layout.mjs';
 import { createLogger } from './logger.mjs';
@@ -31,6 +33,7 @@ import { quotaEntries } from '../sidecars/gemini_chan/quota.mjs';
 const localFile = path => fileURLToPath(new URL(path, import.meta.url));
 const log = createLogger(join(dirname(unifiedConfigPath), 'desktop.log'));
 const mac = process.platform === 'darwin';
+const win = process.platform === 'win32';
 const x11 = process.platform === 'linux';
 const shapedInput = usesWindowShape(process.platform, process.env);
 const validScreenPoint = point => Number.isFinite(point?.x) && Number.isFinite(point?.y) &&
@@ -113,6 +116,7 @@ async function start() {
   let quotaRowsKey;
   let quotaRows;
   let tray;
+  let taskbarHost;
   let trayMenuKey;
   let updateTimer;
   let inputTimer;
@@ -134,7 +138,7 @@ async function start() {
       ...baseSize, title: character.name, icon: character.logoPath,
       transparent: true, backgroundColor: '#00000000', frame: false, hasShadow: false,
       resizable: false, maximizable: false, fullscreenable: false,
-      focusable: false, thickFrame: false, skipTaskbar: !presentation.showDockIcon, show: false,
+      focusable: false, thickFrame: false, skipTaskbar: win || !presentation.showDockIcon, show: false,
       ...(mac && { type: 'panel', enableLargerThanScreen: true }),
       webPreferences: { preload: localFile('./preload.cjs'), partition: 'overlay-' + kind,
         sandbox: true, contextIsolation: true, nodeIntegration: false }
@@ -268,7 +272,33 @@ async function start() {
     for (const { window } of overlays.values()) if (!window.isDestroyed()) syncWindowLevel(window);
   }
 
+  // A user-initiated close suppresses auto-start for this Antigravity host.
+  function quitByUser() {
+    try {
+      const hostPid = currentDesktopHost(process.env.GEMINI_CHAN_HOST_PID);
+      if (hostPid) markAutoStartDismissed(hostPid);
+    } catch {}
+    app.quit();
+  }
+
+  function syncTaskbarHost(show) {
+    if (show && !exiting) {
+      taskbarHost ??= createTaskbarHost(BrowserWindow, {
+        title: character.name, icon: character.logoPath,
+        onClick: toggleVisibility,
+        onClose: quitByUser
+      });
+    } else {
+      taskbarHost?.destroy();
+      taskbarHost = undefined;
+    }
+  }
+
   async function syncDockVisibility(show) {
+    if (win) {
+      syncTaskbarHost(show);
+      return;
+    }
     if (!mac) {
       for (const { window } of overlays.values()) if (!window.isDestroyed()) window.setSkipTaskbar(!show);
       return;
@@ -976,13 +1006,15 @@ async function start() {
   };
   app.on('activate', restore);
   app.on('second-instance', restore);
-  const stopWatchdog = watchDesktopParent(process.env.GEMINI_CHAN_HOST_PID, () => app.quit());
+  const stopWatchdog = watchDesktopParent(process.env.GEMINI_CHAN_HOST_PID, () => app.quit(), { hostPath: desktopHostPath });
   app.on('before-quit', () => {
     exiting = true;
     globalShortcut.unregisterAll();
     clearInterval(updateTimer);
     clearInterval(inputTimer);
     clearTimeout(dockHideTimer);
+    taskbarHost?.destroy();
+    taskbarHost = undefined;
     clearInterval(heartbeatTimer);
     clearInterval(quitTimer);
     stopWatchdog?.();
