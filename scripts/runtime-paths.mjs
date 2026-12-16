@@ -269,7 +269,13 @@ function migrateConfig(path, legacyDesktop, stored) {
 
 function sameLock(lock, owner) {
   const current = statSync(lock, { throwIfNoEntry: false });
-  return current?.ino === owner.ino && current.dev === owner.dev;
+  if (!current) return false;
+  if (current.ino === owner.ino && current.dev === owner.dev &&
+      (process.platform !== 'win32' || current.ino !== 0)) return true;
+  // Some Windows filesystems expose different/zero file indexes for path and handle stats.
+  return process.platform === 'win32' && current.size === owner.size &&
+    current.mtimeMs === owner.mtimeMs && current.ctimeMs === owner.ctimeMs &&
+    current.birthtimeMs === owner.birthtimeMs;
 }
 
 function isWindowsLockContention(error) {
@@ -283,7 +289,10 @@ function reclaimLock(lock) {
     let stale = false;
     if (Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff) {
       try { process.kill(pid, 0); }
-      catch (error) { stale = error.code === 'ESRCH'; }
+      catch (error) {
+        // Windows does not consistently support signal 0 for the current process.
+        stale = error.code === 'ESRCH' && !(process.platform === 'win32' && pid === process.pid);
+      }
     } else {
       stale = Date.now() - (Number.isFinite(writtenAt) && writtenAt > 0 ? writtenAt : owner.mtimeMs) > 2000;
     }
@@ -310,9 +319,9 @@ export function withFileLock(path, write) {
       Atomics.wait(lockWait, 0, 0, Math.min(5, remaining));
     }
   }
-  const owner = fstatSync(fd);
   try {
     writeFileSync(fd, process.pid + ':' + Date.now());
+    const owner = fstatSync(fd);
     return write();
   } finally {
     closeSync(fd);
