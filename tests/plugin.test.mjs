@@ -5868,7 +5868,7 @@ test('desktop renderer idles on WebM, keeps one rAF through landing and resyncs 
     measureVisibleHitRegions: () => [], characterHitRegions: () => [],
     t: (_language, label) => label
   });
-  const idle = { showPet: true, side: 'left', language: 'en', action: { id: 'idle', video: 'idle.webm' } };
+  const idle = { showPet: true, side: 'left', language: 'en', action: { id: 'reading', video: 'reading.webm' } };
   renderer.render(idle);
   assert.equal(pending.size, 0);
   await handlers.get('pointerup')({ pointerId: 1, screenX: 0, screenY: 0 });
