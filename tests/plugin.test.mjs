@@ -2119,10 +2119,10 @@ test('quota executable lookup uses target-platform path syntax on any test host'
     syncBuiltinESMExports();
     const { resolveAgyExecutable } = await import('./sidecars/gemini_chan/quota-client.mjs');
     installed = 'C:\\Local App Data\\agy\\bin\\agy.exe';
-    const env = { LOCALAPPDATA: 'C:\\Local App Data', Path: 'relative;/rooted;C:drive-relative;"D:/Tools";"\\\\server\\share\\bin"' };
+    const env = { LOCALAPPDATA: 'C:\\Local App Data', Path: 'relative;/rooted;C:drive-relative;"D:/Tools";"\\server\\share\\bin"' };
     assert.equal(resolveAgyExecutable({ env, home: 'C:/Users/demo', platform: 'win32' }), installed);
     assert.deepEqual(candidates.splice(0), [installed]);
-    installed = '\\\\server\\share\\bin\\agy.exe';
+    installed = '\\server\\share\\bin\\agy.exe';
     assert.equal(resolveAgyExecutable({ env, home: 'C:/Users/demo', platform: 'win32' }), installed);
     assert.deepEqual(candidates.splice(0), ['C:\\Local App Data\\agy\\bin\\agy.exe',
       'C:\\Users\\demo\\AppData\\Local\\agy\\bin\\agy.exe', 'D:\\Tools\\agy.exe', installed]);
@@ -6663,7 +6663,7 @@ test('Thai localization covers every shared UI key and ships its current guide',
   const htmlSource = readFileSync(join(root, 'sidecars/gemini_chan/index.html'), 'utf8');
   const installerSource = readFileSync(join(root, 'scripts/install.mjs'), 'utf8');
   const guideSource = readFileSync(join(root, 'README.th.md'), 'utf8');
-  const sharedKeys = [...localeSource.matchAll(/^\\s*'((?:[^'\\\\]|\\\\.)+)'\\s*:\\s*\\[/gm)].map(match => match[1]);
+  const sharedKeys = [...localeSource.matchAll(/^\\s*'((?:[^'\\\\]|\\.)+)'\\s*:\\s*\\[/gm)].map(match => match[1]);
   const htmlKeys = [...htmlSource.matchAll(/\\bdata-(?:text|label|title)="([^"]+)"/g)]
     .map(match => match[1].replaceAll('&amp;', '&'));
   const missing = [...new Set([...sharedKeys, ...htmlKeys])]
