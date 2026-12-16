@@ -79,7 +79,10 @@ jobs:
           OUR_VERSION="$(git show origin/main:plugin.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')"
           OUR_REPOSITORY="$(git show origin/main:plugin.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).repository))')"
 
-          if ! git merge --no-edit --no-ff upstream/main; then
+          # Preserve fork-owned behavior on overlapping lines (Thai localization,
+          # Google-account quota isolation, and fork configuration). Non-overlapping
+          # upstream changes are still merged and the full test suite gates the PR.
+          if ! git merge --no-edit --no-ff -X ours upstream/main; then
             conflicts="$(git diff --name-only --diff-filter=U || true)"
             git merge --abort
             echo "conflict=true" >> "$GITHUB_OUTPUT"
