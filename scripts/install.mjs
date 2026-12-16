@@ -6,7 +6,7 @@ import { desktopLauncherPath, desktopRuntimeDir, readJson, readRegularText, with
 
 const defaultSource = fileURLToPath(new URL('..', import.meta.url));
 const packageFiles = [
-  'plugin.json', 'hooks.json', 'package.json', 'LICENSE', 'README.md', 'README.vi.md',
+  'plugin.json', 'hooks.json', 'package.json', 'LICENSE', 'README.md', 'README.th.md', 'README.vi.md',
   'scripts', 'sidecars', 'desktop', 'assets', 'tests',
   'docs/images/gemini-chan-preview.gif', 'docs/images/states-showcase.png'
 ];
