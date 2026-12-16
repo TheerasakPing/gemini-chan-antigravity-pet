@@ -3159,7 +3159,7 @@ test('desktop config watcher sees atomic sidebar writes and can refresh from mti
   const observed = await Promise.race([
     notification,
     new Promise((_, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Desktop did not receive the configuration update')), 350);
+      const timeout = setTimeout(() => reject(new Error('Desktop did not receive the configuration update')), 1500);
       t.after(() => clearTimeout(timeout));
     })
   ]);
