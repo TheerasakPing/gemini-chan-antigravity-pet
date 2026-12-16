@@ -5134,7 +5134,7 @@ test('showDockIcon hides macOS Dock by default, validates booleans, and wires Do
   assert.match(desktopMain, /app\.dock\?\.show\(\)/);
   assert.match(desktopMain, /window\.setSkipTaskbar\(!show\)/);
   assert.match(desktopMain, /skipTaskbar: !presentation\.showDockIcon/);
-  assert.match(desktopMain, /if \(win\) window\.setSkipTaskbar\(true\)/);
+  assert.match(desktopMain, /if \(win\) window\.setSkipTaskbar\?\.\(true\)/);
 
   for (const lang of Object.keys(languages)) {
     assert.ok(translate(lang, 'Show Dock Icon').length > 0);
@@ -5675,7 +5675,7 @@ function runDesktopMain(t, config, scenario, firstLoads = {}, beforeImport = '')
   assert.equal(readJson(join(runtime, 'desktop-pet.pid')), null, 'normal exit removes the published PID');
 }
 
-test('feather gets cursor positions with native Wayland input in one-window and three-window modes', t => {
+test('feather gets cursor positions with native Wayland input in one-window and three-window modes', { skip: process.platform !== 'linux' }, t => {
   runDesktopMain(t, { showQuotaRing: false, showContextRing: false }, `
     writeJson(desktopToyPath, { id: 'feather-smoke', kind: 'feather', requestedAt: Date.now() });
     await eventually(() => cat.messages.has('pet:cursor'));
