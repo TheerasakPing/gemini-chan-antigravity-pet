@@ -10,16 +10,18 @@ import { compareVersions, createUpdateChecker, updateCacheMs } from '../sidecars
 import { runInNewContext } from 'node:vm';
 import { createLruCache } from '../scripts/lru-cache.mjs';
 import { createLoopBoundary } from '../scripts/loop-boundary.mjs';
+import { parseDesktopCliArgs, runDesktopCli } from '../scripts/start-desktop.mjs';
 import { resolveCharacterAssets } from '../scripts/asset-resolver.mjs';
 import { contextReadouts, contextTokenCount, renderContextBreakdown } from '../scripts/context-display.mjs';
 import { createPoseScheduler, leasedWork, minPoseDwellMs, workLeaseMs, workPoseMs, workToIdleHoldMs } from '../scripts/pose-scheduler.mjs';
-import { createCompactionTracker, createContextEngine, findAppDataDirs } from '../scripts/context-engine.mjs';
+import { createCompactionTracker, createContextEngine, findAppDataDirs, resolveHookAppDataDir } from '../scripts/context-engine.mjs';
 import { createContextReader, parseContext } from '../sidecars/gemini_chan/context.mjs';
 import { createConversationBubbles, createEventBubbles, createSleepTaps, createToyPlay, createPetPokes, toyCooldownMs } from '../sidecars/gemini_chan/interactions.mjs';
 import { clipTimeoutMs, createClipPlayback, createHookOneShots, createIdleCycle, oneShotMs } from '../sidecars/gemini_chan/idle.mjs';
 import { resolveVideo } from '../sidecars/gemini_chan/video-assets.mjs';
 import { clearDesktopRecord, createDesktopController, electronArgs, electronExecutable, liveDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
 import { desktopMask, desktopPositionKeys, desktopScales, displayKeys, readActiveConversation, readHookState, readJson, readPresentation, readUnifiedConfig,
+  claimAutoStartAttempt, clearAutoStartDismissed, desktopAutoStartPath, desktopHostPath, markAutoStartDismissed, recordDesktopHost,
   reportVisibleConversation, resetDesktopPositions, resolveRuntimeDirectory, setPresentation, setUnifiedConfig, toggleDesktopMask, watchUnifiedConfig, weeklyQuotaDefaults, withFileLock, writeJson } from '../scripts/runtime-paths.mjs';
 import { actionLabel, contextTooltip, languages, normalizeLanguage, t as translate } from '../sidecars/gemini_chan/i18n.mjs';
 import { completionCue, createSoundPlayer, soundForAction } from '../sidecars/gemini_chan/sfx.mjs';
@@ -6506,4 +6508,80 @@ test('desktop waits out a completion clip across 22:00 and saves outfit choices 
     assert.equal(readUnifiedConfig().skin, 'pajamas');
     assert.equal(cat.invoke('init').activeSkinId, 'pajamas');
   `, {}, pajamasFixture);
+});
+
+
+test('desktop auto-start is host-scoped, dismissible and safe across Antigravity restarts', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'gemini-autostart-'));
+  t.after(() => rmSync(directory, { recursive: true }));
+  const path = join(directory, 'desktop-autostart.json');
+  recordDesktopHost(path, { hostPid: 4100, sidecarPid: 4200 });
+  assert.deepEqual(readJson(path), { hostPid: 4100, sidecarPid: 4200 });
+  assert.equal(claimAutoStartAttempt(path, 1000, 0, {
+    currentHostPid: 4100, respectDismissal: true, signal: () => {}
+  }), true);
+  markAutoStartDismissed(4100, path, 2000);
+  assert.equal(claimAutoStartAttempt(path, 2001, 0, {
+    currentHostPid: 4100, respectDismissal: true, signal: () => {}
+  }), false);
+  assert.equal(claimAutoStartAttempt(path, 2001, 0, {
+    currentHostPid: 4300, respectDismissal: true, signal: () => {}
+  }), true);
+  assert.equal(clearAutoStartDismissed(path), true);
+  assert.equal(readJson(path).dismissedAt, null);
+  assert.ok(desktopAutoStartPath.endsWith('desktop-autostart.json'));
+  assert.ok(desktopHostPath.endsWith('desktop-host.json'));
+});
+
+test('hook context resolver scopes transcript paths to the owning Antigravity host', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'gemini-hook-host-'));
+  t.after(() => rmSync(directory, { recursive: true }));
+  mkdirSync(join(directory, 'brain'), { recursive: true });
+  const transcriptPath = join(directory, 'brain', 'conversation-1', 'transcript.jsonl');
+  assert.equal(resolveHookAppDataDir({ transcriptPath }, {}), directory);
+  assert.equal(resolveHookAppDataDir({ conversationId: 'conversation-1' }, {
+    ANTIGRAVITY_CONVERSATION_ID: 'different',
+    ANTIGRAVITY_APP_DATA_DIR: directory
+  }), null);
+});
+
+test('desktop CLI parses commands and delegates lifecycle actions without requiring Electron in tests', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'gemini-desktop-cli-'));
+  t.after(() => rmSync(directory, { recursive: true }));
+  const configPath = join(directory, 'unified-config.json');
+  assert.deepEqual(parseDesktopCliArgs(['status', '--json']), { action: 'status', json: true, help: false });
+  assert.deepEqual(parseDesktopCliArgs(['--help']), { action: 'start', json: false, help: true });
+  assert.throws(() => parseDesktopCliArgs(['restart']), /Unknown argument/);
+  const calls = [];
+  const controller = {
+    status: () => ({ available: true, running: false }),
+    async ensureRunning() { calls.push('start'); return { available: true, running: true }; },
+    async ensureStopped() { calls.push('stop'); return { available: true, running: false }; },
+    async toggle() { calls.push('toggle'); return { available: true, running: true }; }
+  };
+  let stdout = '', stderr = '';
+  const streams = { stdout: { write: value => { stdout += value; } }, stderr: { write: value => { stderr += value; } } };
+  assert.equal(await runDesktopCli(['status', '--json'], { configPath, controller, ...streams }), 0);
+  assert.match(stdout, /"available":true/);
+  assert.equal(await runDesktopCli(['start'], { configPath, controller, ...streams }), 0);
+  assert.deepEqual(calls, ['start']);
+  assert.equal(await runDesktopCli(['stop'], { configPath, controller, ...streams }), 0);
+  assert.deepEqual(calls, ['start', 'stop']);
+  assert.equal(await runDesktopCli(['toggle'], { configPath, controller, ...streams }), 0);
+  assert.deepEqual(calls, ['start', 'stop', 'toggle']);
+  assert.equal(stderr, '');
+});
+
+test('loop boundary defers non-urgent changes until the active video reaches its end', () => {
+  const switches = [];
+  const boundary = createLoopBoundary(target => switches.push(target));
+  const element = { duration: 8, currentTime: 3, playbackRate: 1, loop: true, paused: false, ended: false };
+  const front = { element, action: { id: 'idle', video: 'idle.webm' }, token: undefined };
+  const target = { action: { id: 'coding', video: 'coding.webm' }, token: 'one-shot' };
+  assert.equal(boundary.defer(front, target, { moving: true }), true);
+  assert.equal(element.loop, false);
+  assert.equal(switches.length, 0);
+  assert.equal(boundary.finish(element), true);
+  assert.deepEqual(switches, [target]);
+  assert.equal(boundary.finish(element), false);
 });
