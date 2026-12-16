@@ -275,6 +275,19 @@ function isWindowsLockContention(error) {
   return isWindowsPlatform() && ['EACCES', 'EPERM', 'EBUSY'].includes(error.code);
 }
 
+function unlinkOwnedLock(lock, ownerToken) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      if (readFileSync(lock, 'utf8') === ownerToken) unlinkSync(lock);
+      return;
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+      if (!isWindowsLockContention(error) || attempt >= 7) throw error;
+      Atomics.wait(lockWait, 0, 0, 5 * (attempt + 1));
+    }
+  }
+}
+
 function reclaimLock(lock) {
   try {
     const owner = statSync(lock);
@@ -322,11 +335,7 @@ export function withFileLock(path, write) {
     return write();
   } finally {
     closeSync(fd);
-    try {
-      if (ownerToken && readFileSync(lock, 'utf8') === ownerToken) unlinkSync(lock);
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-    }
+    if (ownerToken) unlinkOwnedLock(lock, ownerToken);
   }
 }
 
