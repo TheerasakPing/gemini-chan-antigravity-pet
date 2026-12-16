@@ -385,7 +385,7 @@ function snapshot(data, now = Date.now(), announceEvents = true, context) {
     const until = hook.errorUntil;
     candidate = { id: 'error', key: 'error:' + until, complete: () => { finishedError = until; } };
   } else if (poke && !error) {
-    candidate = { id: poke.id, key: poke.token, complete: () => petPokes.finish(poke.token) };
+    candidate = { id: poke.id, key: poke.token, interactive: true, complete: () => petPokes.finish(poke.token) };
   } else if (manualOneShot) {
     const manual = manualOneShot;
     candidate = { id: manual.id, key: manual, complete: () => {
@@ -406,12 +406,15 @@ function snapshot(data, now = Date.now(), announceEvents = true, context) {
         complete: at => idleState.finish(autoPose, at, key) };
     }
   }
+  const previousClip = clips.active;
   const clip = clips.resolve(candidate, now, {
-    interrupt: candidate?.id === 'error' && clips.active?.key !== candidate.key ||
-      (clips.active?.routineAmbient || clips.active?.sleepEdge) &&
-        (work || recovering || hookOneShot?.token || !settings.autoMode || poke || manualOneShot || state === 'reset_hype') ||
-      poke?.id === 'pout_turn' && (clips.active?.id === 'sweat' || isPetting(clips.active?.id))
+    interrupt: candidate?.id === 'error' && previousClip?.key !== candidate.key ||
+      Boolean(poke && previousClip?.key !== poke.token) ||
+      previousClip?.routineAmbient && (!settings.autoMode || manualOneShot || state === 'reset_hype') ||
+      previousClip?.sleepEdge && (work || recovering || hookOneShot?.token || !settings.autoMode || manualOneShot || state === 'reset_hype') ||
+      poke?.id === 'pout_turn' && (previousClip?.id === 'sweat' || isPetting(previousClip?.id))
   });
+  if (clip && clip !== previousClip) schedulePose(state, now, { covered: true });
   state = clip?.id ?? (candidate && candidate.id === autoPose ? 'idle' : autoPose);
   if (state !== 'sleeping') {
     sleepTaps.reset();
@@ -427,6 +430,7 @@ function snapshot(data, now = Date.now(), announceEvents = true, context) {
     update: updates.available(presentation.checkUpdates),
     context: context ?? contextFor(data, hook, now),
     oneShotToken: clip?.token,
+    immediateAction: clip?.interactive === true,
     ambientVideo: clip?.ambientVideo === true,
     desktopPet: desktopStatus(),
     desktopSide: presentation.side,
