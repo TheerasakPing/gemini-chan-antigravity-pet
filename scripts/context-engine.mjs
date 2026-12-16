@@ -131,7 +131,8 @@ function modelLabel(model) {
   if (!model) return 'Default model';
   if (model === 'gemini-pro-orchestrator') return 'Orchestrator (Carbon)';
   if (model === 'gemini-pro-orchestrator-argon') return 'Orchestrator (Argon)';
-  return model.replace(/^(claude-\w+-\d+)-(\d+)/, '$1.$2').split('-')
+  return model.replace(/-(?:minimal|(?:extra-|x)?(?:low|high)|medium|max|tiered|none)$/, '')
+    .replace(/^(claude-\w+-\d+)-(\d+)/, '$1.$2').split('-')
     .map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(' ');
 }
 
@@ -203,6 +204,7 @@ const modelIds = {
   1526: 'gemini-4-hydrogen-medium',
   1527: 'gemini-4-hydrogen-low',
   1528: 'gemini-4-hydrogen-xhigh',
+  1533: 'gemini-4-neon-medium',
   1537: 'gemini-4-neon-high',
   1667: 'gemini-pro-orchestrator',
   1669: 'gemini-flash-worker-agy',
