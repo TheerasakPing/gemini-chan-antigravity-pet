@@ -53,6 +53,28 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
 
 และลงทะเบียน Plugin กับการตั้งค่า Antigravity ที่ตรวจพบ รวมถึง T3 Code ACP Config ที่รองรับ โดยจะไม่เขียนทับการตั้งค่าอื่นที่ไม่เกี่ยวข้อง
 
+หากตัวติดตั้งตรวจไม่พบโฟลเดอร์กำหนดค่าของ T3 Code โดยอัตโนมัติ สามารถระบุโฟลเดอร์จริงได้โดยตรง ตัวอย่าง PowerShell:
+
+~~~powershell
+$configDir = "C:\path\to\your\antigravity\config"
+node scripts/install.mjs --register-config $configDir
+~~~
+
+เปลี่ยนค่า `$configDir` ให้เป็นตำแหน่ง Antigravity config ของ T3 Code ที่ใช้งานจริง คำสั่งนี้จะเพิ่มรายการ Plugin ใน `plugins.json` โดยรักษารายการตั้งค่าอื่นไว้
+
+ตัวเลือกของตัวติดตั้ง:
+
+- `--register-config <config-dir>`: ลงทะเบียน Plugin ในโฟลเดอร์กำหนดค่าที่ระบุ สามารถใช้ซ้ำเพื่อระบุหลายโฟลเดอร์ได้
+- `--t3-code`: เปิดการค้นหา T3 Code config อัตโนมัติ (ค่าเริ่มต้น)
+- `--no-t3-code`: ปิดการค้นหา T3 Code อัตโนมัติ แต่ยังใช้โฟลเดอร์ที่ระบุด้วย `--register-config` ได้
+- `--help`: แสดงวิธีใช้และตัวเลือกทั้งหมด
+
+ตัวอย่างติดตั้งโดยไม่ค้นหา T3 Code อัตโนมัติ:
+
+~~~powershell
+node scripts/install.mjs --no-t3-code
+~~~
+
 ### macOS และ Linux
 
 ~~~sh
