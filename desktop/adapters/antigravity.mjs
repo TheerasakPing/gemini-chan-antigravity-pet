@@ -36,12 +36,16 @@ export function createAntigravityAdapter(character, {
   function contextFor(hook, now) {
     if (readContext) return readContext(undefined, hook?.contextActivity);
     const activeHook = isConversationId(hook?.conversationId) ? hook : hook?.contextActivity;
-    const id = readActiveConversation(activeConversationFile, activeHook, now);
+    const foreground = readActiveConversation(activeConversationFile, undefined, now);
+    const id = foreground !== undefined ? foreground : readActiveConversation(activeConversationFile, activeHook, now);
     const activity = activeHook?.eventId ?? activeHook?.updatedAt;
     const shared = readContextSnapshot(contextFile, now);
     const snapshotHost = typeof shared?.appDataDir === 'string' && isAbsolute(shared.appDataDir)
       ? shared.appDataDir : undefined;
-    const appDataDir = readConversationAppData(activeConversationFile);
+    const hookHost = typeof activeHook?.appDataDir === 'string' && isAbsolute(activeHook.appDataDir) &&
+      (!id || activeHook.conversationId === id) ? activeHook.appDataDir : undefined;
+    const activeHost = readConversationAppData(activeConversationFile);
+    const appDataDir = foreground !== undefined ? (activeHost ?? hookHost) : (hookHost ?? activeHost);
     const target = contextEngine.select(id, appDataDir ?? snapshotHost, activity);
     if (shared && shared.context.conversationId === target.id && shared.appDataDir === target.appDataDir &&
         shared.activity === activity) return shared.context;
@@ -65,11 +69,12 @@ export function createAntigravityAdapter(character, {
     petAction: 'petting',
     pickQuote: (id, ambient, language) => (pickers[language] ?? pickers.en)(id, ambient),
     interact() { activityAt = clock(); },
+    coverPose() { schedulePose = createPoseScheduler(); },
     finishOneShot: token => hookOneShots.finish(token),
     refreshQuotas() {
       writeJson(refreshFile, { id: randomUUID(), requestedAt: clock() });
     },
-    snapshot(ambientChatter, quotaSelection = 'gemini:5h', showContext = true) {
+    snapshot(ambientChatter, quotaSelection = 'gemini:5h', showContext = true, covered = false) {
       const now = clock();
       const foreground = readActiveConversation(activeConversationFile, undefined, now);
       const hook = readHookState(stateFile, activeConversationFile, now, foreground);
@@ -105,7 +110,7 @@ export function createAntigravityAdapter(character, {
       const recovering = isWorkRecovering(hook, now);
       if (work) lastWorkAt = now;
       return {
-        state, work, hasActiveWork: Boolean(hookWork || work), conversationId, pose: schedulePose(state, now, { work, recovering }),
+        state, work, hasActiveWork: Boolean(hookWork || work), conversationId, pose: schedulePose(state, now, { work, recovering, covered }),
         hookOneShotToken: state === hookOneShot?.state ? hookOneShot.token : undefined,
         errorUntil: hook?.errorUntil, resetUntil: recent?.resetUntil, event: hook?.event, eventId: hook?.eventId, activityAt: lastActivity,
         turnId: hookWork ? hook.turnId : undefined,
