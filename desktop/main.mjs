@@ -146,7 +146,7 @@ async function start() {
       webPreferences: { preload: localFile('./preload.cjs'), partition: 'overlay-' + kind,
         sandbox: true, contextIsolation: true, nodeIntegration: false }
     });
-    if (win) window.setSkipTaskbar(true);
+    if (win) window.setSkipTaskbar?.(true);
     const page = window.webContents;
     const input = createOverlayInput(window, inputShape);
     const overlay = { kind, window, page, input, loading: true, reloadAttempts: 0 };
