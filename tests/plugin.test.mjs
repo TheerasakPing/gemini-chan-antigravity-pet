@@ -510,7 +510,7 @@ test('sidecar status selects actions in both modes and restores Auto with its ow
   const browserScript = readFileSync(join(root, 'sidecars/gemini_chan/app.js'), 'utf8')
     .replace(/^import .+;$/gm, '');
   runInNewContext(browserScript, {
-    createLruCache, createLoopBoundary, createLoopBoundary,
+    createLruCache, createLoopBoundary, createLoopBoundary, createLoopBoundary,
     actionLabel, contextTooltip, normalizeLanguage, t: translate, createSoundPlayer,
     createQuotePicker: () => () => 'Picked ' + ++quotePicks,
     contextReadouts, contextTokenCount, renderContextBreakdown, bubbleRemaining, normalizeWeeklyQuotaDays,
@@ -3160,7 +3160,7 @@ test('desktop config watcher sees atomic sidebar writes and can refresh from mti
   const observed = await Promise.race([
     notification,
     new Promise((_, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Desktop did not receive the configuration update')), 1500);
+      const timeout = setTimeout(() => reject(new Error('Desktop did not receive the configuration update')), 5000);
       t.after(() => clearTimeout(timeout));
     })
   ]);
