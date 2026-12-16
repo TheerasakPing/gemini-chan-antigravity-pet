@@ -6585,3 +6585,12 @@ test('loop boundary defers non-urgent changes until the active video reaches its
   assert.deepEqual(switches, [target]);
   assert.equal(boundary.finish(element), false);
 });
+
+
+test('covered work clips reset the pose cycle before the next work animation', () => {
+  const pose = createPoseScheduler();
+  assert.equal(pose('coding', 0), 'coding');
+  assert.equal(pose('coding', 1000, { covered: true }), 'coding');
+  assert.equal(pose('coding', 1001), 'coding');
+  assert.notEqual(pose('coding', 7000), 'coding');
+});
