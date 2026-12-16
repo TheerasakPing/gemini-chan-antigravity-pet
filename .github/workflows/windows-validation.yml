@@ -27,7 +27,6 @@ jobs:
           node-version: "22.12"
           cache: npm
           cache-dependency-path: |
-            package-lock.json
             desktop/package-lock.json
       - name: Run project tests
         run: npm test
