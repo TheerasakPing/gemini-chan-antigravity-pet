@@ -267,6 +267,10 @@ function migrateConfig(path, legacyDesktop, stored) {
   });
 }
 
+function isWindowsLockContention(error) {
+  return process.platform === 'win32' && ['EACCES', 'EPERM', 'EBUSY'].includes(error.code);
+}
+
 function reclaimLock(lock) {
   try {
     const owner = statSync(lock);
