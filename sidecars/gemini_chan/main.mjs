@@ -414,7 +414,7 @@ function snapshot(data, now = Date.now(), announceEvents = true, context) {
       previousClip?.sleepEdge && (work || recovering || hookOneShot?.token || !settings.autoMode || manualOneShot || state === 'reset_hype') ||
       poke?.id === 'pout_turn' && (previousClip?.id === 'sweat' || isPetting(previousClip?.id))
   });
-  if (clip && clip !== previousClip) schedulePose(state, now, { covered: true });
+  if (clip && clip !== previousClip && !candidate?.routineAmbient) schedulePose(state, now, { covered: true });
   state = clip?.id ?? (candidate && candidate.id === autoPose ? 'idle' : autoPose);
   if (state !== 'sleeping') {
     sleepTaps.reset();
