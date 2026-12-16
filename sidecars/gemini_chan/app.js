@@ -1,16 +1,31 @@
+import { createLruCache } from '../../scripts/lru-cache.mjs';
 import { actionLabel, normalizeLanguage, t } from './i18n.mjs';
 import { contextReadouts, contextTokenCount, renderContextBreakdown } from '../../scripts/context-display.mjs';
 import { bubbleRemaining, createQuoteThrottle } from '../../desktop/quote-throttle.mjs';
 import { createQuotePicker } from './quotes.mjs';
 import { createSoundPlayer } from './sfx.mjs';
+import { normalizeWeeklyQuotaDays, normalizeWeeklyQuotaSegments, quotaMeterCopy, renderQuotaMeter } from './quota-format.mjs';
 
 const $ = id => document.getElementById(id);
 const actions = new Map();
 const actionButtons = new Map();
-const imageCache = new Map();
-const videoCache = new Map();
+const defaultIdleFrame = '/assets/states/idle_01.png';
+const imageCache = createLruCache(12, promise => void promise.then(url => url && URL.revokeObjectURL(url)));
+const videoCache = createLruCache(8);
 const placeholder = $('sprite').querySelector('.placeholder').cloneNode(true);
-const motion = matchMedia('(prefers-reduced-motion: reduce)');
+const reducedMotionQuery = matchMedia('(prefers-reduced-motion: reduce)');
+const motionListeners = new Set();
+const motion = {
+  get matches() { return !data?.display?.ignoreReducedMotion && reducedMotionQuery.matches; },
+  addEventListener(type, listener) {
+    if (type === 'change') motionListeners.add(listener);
+    reducedMotionQuery.addEventListener(type, listener);
+  },
+  removeEventListener(type, listener) {
+    if (type === 'change') motionListeners.delete(listener);
+    reducedMotionQuery.removeEventListener(type, listener);
+  }
+};
 const quotaRows = new Map();
 let data;
 let shown;
@@ -19,9 +34,16 @@ let pickers;
 const label = (key, values) => t(language, key, values);
 const sound = createSoundPlayer(window.AudioContext, () => Boolean(data?.settings.sfxEnabled));
 const displaySwitches = ['showPet', 'showQuotaRing', 'showContextRing'];
-const settingSwitches = [...displaySwitches, 'alwaysOnTop', 'showSidecarDesktopControls', 'showSidecarContextCard',
-  'showSidecarQuotaCard', 'checkUpdates', 'showBubble', 'quietBubbles', 'sfxEnabled'];
-const settingChoices = ['side', 'scale', 'contextRingMode', 'quotaSelection', 'language'];
+const settingSwitches = ['showPet', 'alwaysOnTop', 'showDockIcon', 'showSidecarDesktopControls', 'showSidecarContextCard',
+  'showSidecarQuotaCard', 'checkUpdates', 'showBubble', 'quietBubbles', 'sfxEnabled', 'ignoreReducedMotion'];
+const settingChoices = ['quotaRingDisplay', 'contextRingDisplay', 'side', 'scale', 'edgeInset', 'contextRingMode', 'quotaSelection', 'language', 'skin'];
+const weeklyModeInput = $('pref-weeklyQuotaSegmentMode');
+const weeklyDaysGroup = $('pref-weeklyQuotaDays');
+const weeklySegmentsInput = $('pref-weeklyQuotaSegments');
+let weeklyModeDraft;
+let weeklyDaysDraft;
+let editingEdgeInset = false;
+let editingWeeklySegments = false;
 let contextKey;
 let quoteTimer;
 let clearVisual;
@@ -41,10 +63,10 @@ let updateFeedback;
 let lastQuota;
 let quotaInteractive;
 
-async function request(path, body) {
+async function request(path, body, signal) {
   const fetcher = window.sidecar?.fetch?.bind(window.sidecar) || window.fetch.bind(window);
   return fetcher(path, body === undefined ? {} : {
-    method: 'POST',
+    method: 'POST', signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   });
@@ -72,21 +94,26 @@ function conversationDetails(id) {
   return id === undefined ? {} : { conversationId: id };
 }
 
-async function json(path, body) {
+async function json(path, body, signal) {
   const response = await request(path, body === undefined ? undefined
-    : { ...conversationDetails(currentConversationId()), ...body });
+    : { ...conversationDetails(currentConversationId()), ...body }, signal);
   if (!response.ok) throw new Error('Request failed');
   return response.json();
 }
 
 function spriteUrl(file) {
-  if (!imageCache.has(file)) {
-    imageCache.set(file, request('/assets/states/' + encodeURIComponent(file))
-      .then(response => response.ok ? response.blob() : null)
-      .then(blob => blob && URL.createObjectURL(blob))
-      .catch(() => null));
-  }
-  return imageCache.get(file);
+  const path = file.startsWith('/') ? file : '/assets/states/' + encodeURIComponent(file);
+  const cached = imageCache.get(path);
+  if (cached) return cached;
+  const loading = request(path)
+    .then(response => response.ok ? response.blob() : null)
+    .then(blob => blob && URL.createObjectURL(blob))
+    .catch(() => null)
+    .then(url => {
+      if (!url && imageCache.get(path) === loading) imageCache.delete(path);
+      return url;
+    });
+  return imageCache.set(path, loading);
 }
 
 async function loadFrame(file) {
@@ -104,16 +131,16 @@ async function loadFrame(file) {
 }
 
 function videoBlob(path) {
-  if (!videoCache.has(path)) {
-    videoCache.set(path, request(path).then(response => {
-      if (!response.ok) throw new Error('Video unavailable');
-      return response.blob();
-    }).catch(error => {
-      videoCache.delete(path);
-      throw error;
-    }));
-  }
-  return videoCache.get(path);
+  const cached = videoCache.get(path);
+  if (cached) return cached;
+  const loading = request(path).then(response => {
+    if (!response.ok) throw new Error('Video unavailable');
+    return response.blob();
+  }).catch(error => {
+    if (videoCache.get(path) === loading) videoCache.delete(path);
+    throw error;
+  });
+  return videoCache.set(path, loading);
 }
 
 function swapVisual(layers, cleanup, video = false) {
@@ -125,11 +152,15 @@ function swapVisual(layers, cleanup, video = false) {
 }
 
 async function animateFrames(action, ownRevision, token) {
-  const frames = await Promise.all(action.frames.map(async file => {
+  const idle = data?.fallbackFrame ?? defaultIdleFrame;
+  const files = action.frames.length ? action.frames : [idle];
+  const frames = [];
+  for (const file of files) {
     const frame = await loadFrame(file);
-    return frame || (file === 'idle_01.png' ? null : loadFrame('idle_01.png'));
-  }));
-  if (ownRevision !== revision) return;
+    if (ownRevision !== revision) return;
+    frames.push(frame || (file === idle || file === 'idle_01.png' ? null : await loadFrame(idle)));
+    if (ownRevision !== revision) return;
+  }
 
   const layers = frames.map(frame => frame || placeholder.cloneNode(true));
   if (!layers.length) layers.push(placeholder.cloneNode(true));
@@ -255,7 +286,7 @@ function hideQuote() {
 }
 
 function showNoticeBubble(notice) {
-  const { action, text, expiresAt, ambient, language: noticeLanguage } = notice;
+  const { action, text, prefix, expiresAt, ambient, language: noticeLanguage } = notice;
   const remaining = bubbleRemaining(expiresAt);
   if (!remaining || document.hidden || noticeLanguage && noticeLanguage !== language ||
       !data.settings.showBubble && !notice.interactive || notice.dream && data.state !== 'sleeping') return false;
@@ -263,7 +294,7 @@ function showNoticeBubble(notice) {
   if (!quote) return false;
   visibleNotice = notice;
   const bubble = $('quote');
-  $('quote-line').textContent = quote;
+  $('quote-line').textContent = prefix ? prefix + ' · ' + quote : quote;
   bubble.dataset.bubbleStyle = actions.get(action)?.bubbleStyle || 'speech';
   bubble.hidden = false;
   bubble.classList.remove('popping', 'fading', 'is-popping');
@@ -351,24 +382,19 @@ function updateQuota(quota, selection, interactive) {
     setText('quota-group-' + index, label(name));
     for (const pool of rows) {
       const row = quotaRows.get(pool.id);
+      const meterCopy = quotaMeterCopy(pool.meter, language);
       if (interactive) {
         row.setAttribute('aria-pressed', pool.id === selection);
         row.setAttribute('aria-label', [
           label(name), label(pool.period), pool.fraction === null ? label('Quota unavailable')
             : label('{percent} remaining', { percent: pool.percentage }),
-          pool.countdown
+          pool.countdown, meterCopy.status, meterCopy.guide
         ].filter(Boolean).join(', '));
         row.querySelector('.pool-ring').textContent = label('Ring');
       }
       row.querySelector('.pool-period').textContent = label(pool.period);
       row.querySelector('.pool-value').textContent = pool.percentage;
-      const countdown = row.querySelector('.reset');
-      countdown.hidden = !pool.countdown;
-      countdown.textContent = pool.countdown || '';
-      const fill = row.querySelector('.fill');
-      fill.style.width = (pool.fraction ?? 0) * 100 + '%';
-      fill.classList.toggle('low', pool.fraction !== null && pool.fraction < 0.2);
-      fill.classList.toggle('medium', pool.fraction >= 0.2 && pool.fraction <= 0.5);
+      renderQuotaMeter(row, pool.fraction, pool.meter, meterCopy, pool.countdown);
     }
   }
 }
@@ -384,6 +410,10 @@ function setLanguage(value) {
 function render(snapshot) {
   const previous = data;
   data = snapshot;
+  const ignoreReducedMotion = Boolean(snapshot.display?.ignoreReducedMotion);
+  const motionChanged = Boolean(previous?.display?.ignoreReducedMotion) !== ignoreReducedMotion;
+  document.documentElement.toggleAttribute?.('data-ignore-reduced-motion', ignoreReducedMotion);
+  if (motionChanged) for (const listener of motionListeners) listener();
   const newLanguage = normalizeLanguage(snapshot.language) !== language;
   if (newLanguage) {
     setLanguage(snapshot.language);
@@ -391,8 +421,13 @@ function render(snapshot) {
     hideQuote();
   }
   const { state, settings, hook, activeCount, pinned, petCount, quota } = snapshot;
-  const action = actions.get(state) || actions.get('idle');
-  const changed = shown !== action?.id || shownOneShot !== snapshot.oneShotToken;
+  const skinChanged = previous?.activeSkinId !== snapshot.activeSkinId;
+  if (previous && skinChanged) {
+    videoCache.clear();
+    imageCache.clear();
+  }
+  const action = snapshot.action ?? actions.get(state) ?? actions.get('idle');
+  const changed = skinChanged || shown !== action?.id || shownOneShot !== snapshot.oneShotToken;
   const streamChanged = previous?.noticeStream !== snapshot.noticeStream;
   if (streamChanged) noticeSeen = 0;
   if (streamChanged || previous?.conversationId !== snapshot.conversationId || !settings.showBubble) quotes.discardPending();
@@ -548,9 +583,49 @@ $('update-dismiss').addEventListener('click', () => {
   if (data?.update) void update('/api/updates/dismiss', { version: data.update.version });
 });
 
+let outfitOptionsKey;
+function renderWeeklySettings(config) {
+  const mode = weeklyModeDraft?.value ?? config.weeklyQuotaSegmentMode ?? 'schedule';
+  const days = weeklyDaysDraft ?? normalizeWeeklyQuotaDays(config.weeklyQuotaDays);
+  weeklyModeInput.value = mode;
+  weeklyDaysGroup.hidden = mode !== 'schedule';
+  $('weekly-segment-count').hidden = mode !== 'custom';
+  if (!editingWeeklySegments) weeklySegmentsInput.value = String(config.weeklyQuotaSegments ?? 7);
+  for (const button of weeklyDaysGroup.children) {
+    const selected = days.includes(Number(button.dataset.day));
+    button.textContent = label(button.dataset.short).slice(0, 1);
+    button.setAttribute('aria-pressed', selected);
+    button.setAttribute('aria-disabled', selected && days.length === 1);
+  }
+}
+
 function renderSettings(config) {
+  const skins = data?.availableSkins?.filter(skin => skin.id !== 'default') ?? [];
+  const outfit = $('pref-skin');
+  const keyForOptions = JSON.stringify([language, skins]);
+  if (outfitOptionsKey !== keyForOptions) {
+    outfitOptionsKey = keyForOptions;
+    outfit.replaceChildren(...[
+      { id: 'auto', name: label('Auto · Follow Routine') },
+      { id: 'default', name: label('Default') },
+      ...skins
+    ].map(({ id, name, names }) => {
+      const option = document.createElement('option');
+      option.value = id;
+      option.textContent = names?.[language] ?? name;
+      return option;
+    }));
+  }
   for (const key of settingSwitches) $('pref-' + key).checked = config[key] === true;
-  for (const key of settingChoices) $('pref-' + key).value = String(config[key] ?? '');
+  renderWeeklySettings(config);
+  for (const key of settingChoices) {
+    if (key !== 'edgeInset' || !editingEdgeInset) $('pref-' + key).value = String(config[key] ?? '');
+  }
+  outfit.value = config.skin === 'auto' || skins.some(skin => skin.id === config.skin) ? config.skin : 'default';
+  $('pref-quotaRingDisplay').value = config.showQuotaRing === false ? 'hidden' : config.quotaRingDisplay ?? 'always';
+  $('pref-contextRingDisplay').value = config.showContextRing === false ? 'hidden' : config.contextRingDisplay ?? 'always';
+  const edgeValue = $('pref-edgeInset-value');
+  if (edgeValue && !editingEdgeInset) edgeValue.textContent = (config.edgeInset ?? 0) + 'px';
   document.documentElement.dataset.desktopControls = String(config.showSidecarDesktopControls !== false);
   const active = data?.desktopPet?.active === true;
   const visible = active && displaySwitches.some(key => config[key]);
@@ -702,12 +777,30 @@ async function poll() {
 let revisionOfData = 0;
 let connectionFailed = false;
 
+async function quotaMutation(path, body) {
+  const controller = new AbortController();
+  let timer;
+  try {
+    const deadline = new Promise((_resolve, reject) => {
+      // An active plus one trailing refresh can each try both bounded CLI commands.
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error('Quota refresh timed out'));
+      }, 125_000);
+    });
+    return await Promise.race([json(path, body, controller.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function update(path, body, failure = 'Gemini-chan could not save the change.') {
   pending++;
   revisionOfData++;
   mutations = mutations.then(async () => {
     try {
-      render(await json(path, typeof body === 'function' ? body() : body));
+      const payload = typeof body === 'function' ? body() : body;
+      render(await (path === '/api/quota/refresh' ? quotaMutation(path, payload) : json(path, payload)));
       showNotice('');
     } catch {
       showNotice(failure);
@@ -815,8 +908,20 @@ $('settings-button').addEventListener('click', () => {
 });
 for (const key of [...settingSwitches, ...settingChoices]) {
   const control = $('pref-' + key);
+  if (key === 'edgeInset') {
+    control.addEventListener('input', () => {
+      editingEdgeInset = true;
+      const edgeValue = $('pref-edgeInset-value');
+      if (edgeValue) edgeValue.textContent = control.value + 'px';
+    });
+    control.addEventListener('pointercancel', () => {
+      editingEdgeInset = false;
+      if (data?.display) renderSettings(data.display);
+    });
+  }
   control.addEventListener('change', () => {
-    const value = settingSwitches.includes(key) ? control.checked : key === 'scale' ? Number(control.value) : control.value;
+    if (key === 'edgeInset') editingEdgeInset = false;
+    const value = settingSwitches.includes(key) ? control.checked : key === 'scale' || key === 'edgeInset' ? Number(control.value) : control.value;
     if (key === 'sfxEnabled' && value) void sound.unlock();
     void update('/api/presentation', { key, value }).then(() => {
       if (data?.display) renderSettings(data.display);
@@ -824,6 +929,51 @@ for (const key of [...settingSwitches, ...settingChoices]) {
     });
   });
 }
+weeklyModeInput.addEventListener('change', () => {
+  if (!data?.display) return;
+  const draft = { key: 'weeklyQuotaSegmentMode', value: weeklyModeInput.value };
+  weeklyModeDraft = draft;
+  renderWeeklySettings(data.display);
+  void update('/api/presentation', draft).then(() => {
+    if (weeklyModeDraft !== draft) return;
+    weeklyModeDraft = undefined;
+    renderWeeklySettings(data.display);
+  });
+});
+for (const button of weeklyDaysGroup.children) {
+  button.addEventListener('click', () => {
+    if (!data?.display || weeklyDaysGroup.hidden) return;
+    const days = weeklyDaysDraft ?? normalizeWeeklyQuotaDays(data.display.weeklyQuotaDays);
+    const day = Number(button.dataset.day);
+    if (days.length === 1 && days.includes(day)) return;
+    const next = normalizeWeeklyQuotaDays(days.includes(day) ? days.filter(value => value !== day) : [...days, day]);
+    weeklyDaysDraft = next;
+    renderWeeklySettings(data.display);
+    void update('/api/presentation', { key: 'weeklyQuotaDays', value: next }).then(() => {
+      if (weeklyDaysDraft !== next) return;
+      weeklyDaysDraft = undefined;
+      renderWeeklySettings(data.display);
+    });
+  });
+}
+weeklySegmentsInput.addEventListener('input', () => { editingWeeklySegments = true; });
+function commitWeeklySegments() {
+  if (!editingWeeklySegments) return;
+  editingWeeklySegments = false;
+  const value = normalizeWeeklyQuotaSegments(weeklySegmentsInput.valueAsNumber);
+  weeklySegmentsInput.value = String(value);
+  void update('/api/presentation', { key: 'weeklyQuotaSegments', value }).then(() => {
+    if (data?.display) renderSettings(data.display);
+  });
+}
+weeklySegmentsInput.addEventListener('change', commitWeeklySegments);
+weeklySegmentsInput.addEventListener('blur', commitWeeklySegments);
+weeklySegmentsInput.addEventListener('keydown', event => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    commitWeeklySegments();
+  }
+});
 for (const [id, kind] of [['toy-feather', 'feather'], ['toy-yarn', 'yarn'], ['toy-away', null]]) {
   $(id).addEventListener('click', () => {
     closeActions();
@@ -834,7 +984,7 @@ $('refresh').addEventListener('click', refreshQuota);
 
 async function start() {
   try {
-    const { actions: catalog, quoteBooks } = await json('/api/actions');
+    const { actions: catalog, quoteBooks, fallbackFrame } = await json('/api/actions');
     pickers = Object.fromEntries(Object.entries(quoteBooks ?? {}).map(([id, book]) => [id, createQuotePicker(book)]));
     for (const action of catalog) {
       actions.set(action.id, action);
@@ -854,10 +1004,8 @@ async function start() {
       actionButtons.set(action.id, { button, text });
     }
     watchPanelVisibility();
+    void spriteUrl(fallbackFrame ?? defaultIdleFrame);
     void poll();
-    for (const action of actions.values()) {
-      for (const frame of action.frames) void spriteUrl(frame);
-    }
   } catch {
     showNotice('Gemini-chan could not load its actions. Reopen the panel to try again.');
   }

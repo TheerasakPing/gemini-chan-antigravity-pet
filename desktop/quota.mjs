@@ -1,10 +1,11 @@
+import { quotaName } from '../sidecars/gemini_chan/i18n.mjs';
 import { formatPercent } from '../sidecars/gemini_chan/quota-format.mjs';
 import { quotaEntries, quotaPool } from '../sidecars/gemini_chan/quota.mjs';
 
 export function formatQuotaReport(quota) {
   return quotaEntries.flatMap(({ id }) => {
     const pool = quotaPool(quota, id);
-    return pool ? [[pool.name, formatPercent(pool.fraction)]] : [];
+    return pool ? [{ id, ...pool, percentage: formatPercent(pool.fraction) }] : [];
   });
 }
 
@@ -25,5 +26,9 @@ export function trackQuotaStep(previous, pool) {
   if (refilled) return { baseline };
   if (bucket >= previous.bucket) return { baseline: { ...baseline, bucket: previous.bucket } };
 
-  return { baseline, alert: `${name} · ${formatPercent(fraction)}` };
+  return { baseline, alert: { pool, percent: formatPercent(fraction) } };
+}
+
+export function formatQuotaAlert(language, alert) {
+  return alert && `${quotaName(language, alert.pool.name)} · ${alert.percent}`;
 }

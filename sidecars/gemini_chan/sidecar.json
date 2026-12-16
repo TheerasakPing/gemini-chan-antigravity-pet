@@ -6,7 +6,7 @@
   ],
   "restart_policy": "always",
   "display_name": "Gemini-chan",
-  "description": "Interactive Gemini-chan companion with live agent animations, floating desktop pet, Model Quota and Context (CTX) dual rings, Thai-localized UI, quota countdowns, and companion messages alongside English, Chinese, and Japanese.",
+  "description": "Interactive Gemini-chan companion with live agent animations, floating desktop pet, Model Quota & Context (CTX) dual rings, Thai-localized UI, quota countdowns, and companion messages alongside English, Simplified Chinese, Traditional Chinese, Japanese, and Thai.",
   "has_web_ui": true,
   "agent_permissions": {
     "allows_user_interactions": false

@@ -1,13 +1,14 @@
+import { createLruCache } from '../scripts/lru-cache.mjs';
 import { contextReadouts, contextTokenCount, renderContextBreakdown } from '../scripts/context-display.mjs';
 import { bindRingPopover, contextRingReadout } from './ring-popover.mjs';
 import { actionPlaybackRate, createVideoSlots } from './action-playback.mjs';
 import { createToyRenderer } from './toy-renderer.mjs';
 import { measureVisibleHitRegions } from './hit-test.mjs';
-import { characterHitRegion } from './layout.mjs';
+import { characterHitRegions, ringRadius, ringReportPlacement } from './layout.mjs';
 import { bubbleRemaining, createQuoteThrottle } from './quote-throttle.mjs';
 import { contextTooltip, quotaName, t } from '../sidecars/gemini_chan/i18n.mjs';
 import { createSoundPlayer } from '../sidecars/gemini_chan/sfx.mjs';
-import { formatPercent } from '../sidecars/gemini_chan/quota-format.mjs';
+import { formatCountdown, formatPercent, quotaMeterCopy, renderQuotaMeter, weeklyQuotaMeter } from '../sidecars/gemini_chan/quota-format.mjs';
 
 const api = window.pet;
 const character = document.getElementById('character');
@@ -17,10 +18,13 @@ const video = createVideoSlots([...frames.querySelectorAll('video')], {
   showFallback(action, token) {
     loadFrames(action, token);
     frameFallback.hidden = false;
+    ensureTick();
+    queueMicrotask(measureHitRegions);
   },
   hideFallback() {
     drawFrame = undefined;
     frameFallback.hidden = true;
+    measureHitRegions();
   },
   onEnded: api.oneShotEnded
 });
@@ -29,6 +33,7 @@ const bubble = document.getElementById('quote');
 const line = bubble.querySelector('.quote-line');
 const report = document.getElementById('ring-report');
 const reportTitle = document.getElementById('ring-report-title');
+const closeReport = document.getElementById('ring-report-close');
 const quotaReportRows = document.getElementById('quota-report-rows');
 const contextHud = document.getElementById('context-hud');
 const contextReportValue = document.getElementById('context-report-value');
@@ -37,6 +42,9 @@ const contextReportBuckets = document.getElementById('context-report-buckets');
 const contextReportEfficiency = document.getElementById('context-report-efficiency');
 const quotaRing = document.getElementById('quota-ring');
 const quotaProgress = quotaRing.querySelector('.quota-progress');
+const quotaRingArcs = quotaRing.querySelector('.quota-ring-arcs');
+const quotaRingCuts = quotaRing.querySelector('.quota-ring-cuts');
+const quotaRingGuide = quotaRing.querySelector('.quota-ring-guide');
 const quotaValue = quotaRing.querySelector('.quota-value');
 const quotaLabel = quotaRing.querySelector('.quota-label');
 const contextRing = document.getElementById('context-ring');
@@ -45,16 +53,33 @@ const contextValue = contextRing.querySelector('.context-value');
 const contextSecondary = contextRing.querySelector('small');
 const contextOrigin = contextRing.querySelector('.context-origin');
 const contextTip = contextRing.querySelector('.context-tip');
+const contextTipSummary = contextTip.querySelector('.context-tip-summary');
+const contextTipBar = contextTip.querySelector('.context-bar');
+const contextTipBuckets = contextTip.querySelector('.context-buckets');
+const contextTipCache = contextTip.querySelector('.context-tip-cache');
+let contextTipKey;
 const toy = document.getElementById('toy');
-const motion = matchMedia('(prefers-reduced-motion: reduce)');
+const reducedMotionQuery = matchMedia('(prefers-reduced-motion: reduce)');
+const motion = {
+  get matches() { return !state?.ignoreReducedMotion && reducedMotionQuery.matches; },
+  addEventListener: (...args) => reducedMotionQuery.addEventListener(...args),
+  removeEventListener: (...args) => reducedMotionQuery.removeEventListener(...args)
+};
 const playToy = createToyRenderer(toy, character, motion, api.toyNear);
-const images = new Map();
+const images = createLruCache(12, image => {
+  image.onload = image.onerror = null;
+  image.removeAttribute('src');
+});
+let refreshSkin = false;
 const quotes = createQuoteThrottle(showQuote);
 let quoteSeen = 0;
 let state;
+let role;
+let ringCenter;
 let reportContent;
+let quotaReportMeters = [];
+let quotaRingSegments;
 let activeQuote;
-let deferredQuote;
 const rings = { quota: quotaRing, context: contextRing };
 const hitShapes = new Map([
   [quotaRing, { circle: true }], [contextRing, { circle: true }],
@@ -70,6 +95,7 @@ let lastToyMeasure = 0;
 let hideTimer;
 let quoteAnimation;
 let animation;
+let lastTransform = '';
 let drawFrame;
 let frameCount;
 let frameMs;
@@ -98,7 +124,7 @@ function measureHitRegions() {
     ...(state?.toy === 'yarn' ? [toy] : [])], hitShapes);
   if (!character.hidden) {
     const { x, y, width, height } = character.getBoundingClientRect();
-    regions.push(characterHitRegion({ x, y, width, height }));
+    regions.push(...characterHitRegions({ x, y, width, height }, video.hasVideo));
   }
   const key = JSON.stringify(regions);
   if (key !== lastRegions) {
@@ -118,10 +144,31 @@ function renderQuotaRing(visible, fraction, name) {
   quotaProgress.toggleAttribute('hidden', !available || fraction === 0);
   quotaProgress.setAttribute('stroke-dasharray', `${(fraction ?? 0) * 100} 100`);
   quotaRing.toggleAttribute('data-low', available && fraction < 0.25);
+  const meter = weeklyQuotaMeter({ id: state.quotaSelection, resetTime: state.quotaResetTime, fraction }, state);
+  const { segments, expected } = meter;
+  if (quotaRingSegments !== segments) {
+    quotaRingSegments = segments;
+    if (segments >= 2) {
+      const cuts = Array.from({ length: segments }, (_, index) => {
+        const angle = index * 2 * Math.PI / segments;
+        const point = radius => `${20 + radius * Math.sin(angle)} ${20 - radius * Math.cos(angle)}`;
+        return `M${point(14)} L${point(19)}`;
+      });
+      quotaRingCuts.setAttribute('d', cuts.join(' '));
+      quotaRingCuts.setAttribute('stroke-width', segments <= 10 ? '1.35' : '.75');
+      quotaRingArcs.setAttribute('mask', 'url(#quota-ring-mask)');
+    } else {
+      quotaRingArcs.removeAttribute('mask');
+    }
+  }
+  const showGuide = segments >= 2 && expected > 0 && expected < 1;
+  quotaRingGuide.toggleAttribute('hidden', !showGuide);
+  if (showGuide) quotaRingGuide.setAttribute('transform', `rotate(${expected * 360} 20 20)`);
   const description = `${quotaLabel.textContent} · ${available
     ? label('{percent} remaining', { percent }) : label('Quota unavailable')}`;
-  quotaRing.title = description;
-  quotaRing.setAttribute('aria-label', description + ' · ' + label('Show model quotas'));
+  const { guide } = quotaMeterCopy(meter, state.language);
+  quotaRing.title = [description, guide].filter(Boolean).join(' · ');
+  quotaRing.setAttribute('aria-label', quotaRing.title + ' · ' + label('Show model quotas'));
 }
 
 function renderContextRing(visible, context, mode) {
@@ -134,8 +181,34 @@ function renderContextRing(visible, context, mode) {
   contextRing.toggleAttribute('data-has-usage', arc > 0);
   contextProgress.style.strokeDasharray = `${arc} ${100 - arc}`;
   contextRing.dataset.tone = context?.tone ?? 'cool';
-  contextTip.textContent = contextTooltip(state.language, context);
-  contextRing.setAttribute('aria-label', contextTip.textContent + ' · ' + label('Toggle context details'));
+  const key = JSON.stringify([state.language, context?.etag ?? context]);
+  if (key !== contextTipKey) {
+    contextTipKey = key;
+    const { usedPct, tokens, percent } = contextReadouts(context);
+    const known = usedPct !== null;
+    contextTipSummary.textContent = known ? `${tokens} (${percent})` : label('Context: unavailable');
+    contextTipCache.textContent = known ? label('Cache {percent}%', { percent: Math.round(context.cacheHitRate ?? 0) }) : '';
+    contextTipBar.hidden = contextTipBuckets.hidden = contextTipCache.hidden = !known;
+    if (known) renderContextBreakdown(document, contextTipBar, contextTipBuckets, context, label);
+    contextRing.setAttribute('aria-label', contextTooltip(state.language, context) + ' · ' + label('Toggle context details'));
+  }
+}
+
+function frameImage(url, fallback) {
+  const cached = images.get(url);
+  if (cached) return cached;
+
+  const image = new Image();
+  image.alt = '';
+  image.draggable = false;
+  image.classList.add('current');
+  image.onload = () => { if (image.isConnected) measureHitRegions(); };
+  image.onerror = () => {
+    if (fallback && image.src !== fallback) image.src = fallback;
+    else image.removeAttribute('src');
+  };
+  if (url) image.src = url;
+  return images.set(url, image);
 }
 
 function loadFrames(action, token) {
@@ -163,15 +236,11 @@ function loadFrames(action, token) {
     frameMs = 1000 / fps;
     frameFallback.replaceChildren(atlas);
   } else {
-    const sequence = urls.map(url => images.get(url));
-    for (const image of sequence) image.classList.remove('current');
-    drawFrame = index => {
-      sequence[currentFrame].classList.remove('current');
-      sequence[index].classList.add('current');
-    };
+    const fallback = state.fallbackFrame;
+    const sequence = urls.length ? urls : [fallback];
+    drawFrame = index => frameFallback.replaceChildren(frameImage(sequence[index], fallback));
     frameCount = sequence.length;
-    frameMs = duration;
-    frameFallback.replaceChildren(...sequence);
+    frameMs = duration || 450;
   }
   frameMs /= actionPlaybackRate(action);
   drawFrame(0);
@@ -179,10 +248,23 @@ function loadFrames(action, token) {
 
 function kick(impulse) {
   if (!motion.matches && !document.hidden) stretchVelocity = clamp(stretchVelocity + impulse, 3);
+  ensureTick();
+}
+
+function needsAnimation() {
+  return Boolean(state?.showPet && !document.hidden && !motion.matches &&
+    (drawFrame || state.toy || press || landing || Math.abs(lift) > 0.01 || Math.abs(fallVelocity) > 0.01 ||
+     Math.abs(stretch) > 0.0005 || Math.abs(stretchVelocity) > 0.0005 ||
+     Math.abs(tilt) > 0.0005 || Math.abs(tiltVelocity) > 0.0005));
+}
+
+function ensureTick() {
+  if (animation === undefined && needsAnimation()) animation = requestAnimationFrame(tick);
 }
 
 function tick(now) {
-  animation = requestAnimationFrame(tick);
+  // Keep the request ID until this callback finishes. Landing can call
+  // kick() here, and its ensureTick() must see the active request.
   if (drawFrame) {
     frameElapsed += now - (frameStart ?? now);
     frameStart = now;
@@ -214,7 +296,7 @@ function tick(now) {
   // Integrate in small steps so the springs stay stable even when a frame is late.
   while (dt > 0) {
     const step = Math.min(dt, 1 / 120);
-    if (press?.moving) {
+    if (press?.moving && press.element === character) {
       landing = false;
       fallVelocity = 0;
       lift += (31 - lift) * (1 - Math.exp(-step * 22));
@@ -236,19 +318,30 @@ function tick(now) {
   }
   const scaleY = 1 + (video.hasVideo ? 0 : 0.013 * Math.sin(breathPhase)) + stretch;
   const degrees = clamp(tilt, 10);
-  frames.style.transform = `translateY(${-lift}px) rotate(${degrees}deg) scale(${1 / scaleY}, ${scaleY})`;
+  const transform = `translateY(${-lift}px) rotate(${degrees}deg) scale(${1 / scaleY}, ${scaleY})`;
+  if (transform !== lastTransform) {
+    frames.style.transform = transform;
+    lastTransform = transform;
+  }
+  animation = undefined;
+  ensureTick();
+  if (animation === undefined) lastTick = undefined;
 }
 
 function syncAnimation() {
-  cancelAnimationFrame(animation);
-  video.sync(Boolean(state?.showPet && !document.hidden), !motion.matches);
+  if (animation !== undefined) cancelAnimationFrame(animation);
+  animation = undefined;
   lastTick = frameStart = undefined;
+  video.sync(Boolean(state?.showPet && !document.hidden), !motion.matches);
   if (state?.showPet && !document.hidden && !motion.matches) {
-    animation = requestAnimationFrame(tick);
+    ensureTick();
   } else {
     stretch = stretchVelocity = tilt = tiltVelocity = breathPhase = lift = fallVelocity = 0;
     landing = false;
-    frames.style.removeProperty('transform');
+    if (lastTransform) {
+      frames.style.removeProperty('transform');
+      lastTransform = '';
+    }
     if (motion.matches && drawFrame && !frameOneShot) {
       frameElapsed = 0;
       drawFrame(0);
@@ -257,22 +350,45 @@ function syncAnimation() {
   }
 }
 
+function positionReport() {
+  if (!ringCenter || report.hidden) return;
+  const { x, y, maxHeight } = ringReportPlacement(ringCenter, ringRadius,
+    { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight },
+    { width: report.offsetWidth, height: report.scrollHeight + (report.offsetHeight - report.clientHeight) });
+  report.style.left = x + 'px';
+  report.style.top = y + 'px';
+  report.style.maxHeight = maxHeight + 'px';
+  measureHitRegions();
+}
+
+function positionRing(center) {
+  if (!center) return;
+  ringCenter = center;
+  document.body.style.setProperty('--ring-x', center.x + 'px');
+  document.body.style.setProperty('--ring-y', center.y + 'px');
+  document.body.toggleAttribute('data-tip-below', center.y < 150);
+  positionReport();
+  measureHitRegions();
+}
+
+function updateQuotaReportMeters() {
+  const now = Date.now();
+  for (const [pool, node] of quotaReportMeters) {
+    const meter = weeklyQuotaMeter(pool, state, now);
+    renderQuotaMeter(node, pool.fraction, meter, quotaMeterCopy(meter, state.language),
+      formatCountdown(pool.resetTime, now, state.language));
+  }
+}
+
 function renderReport(kind) {
   const reportWasHidden = report.hidden;
+  if (kind && reportWasHidden) api.openReport();
   const wasQuota = report.hasAttribute('data-quota-report');
   report.hidden = !kind;
   report.toggleAttribute('data-quota-report', kind === 'quota');
   report.toggleAttribute('data-context-report', kind === 'context');
   contextHud.hidden = kind !== 'context';
   quotaReportRows.hidden = kind !== 'quota';
-  if (kind && reportWasHidden) {
-    if (activeQuote?.interactive) deferredQuote = activeQuote;
-    quotes.reset();
-    hideQuote();
-  } else if (!kind && !reportWasHidden && deferredQuote) {
-    quotes.offer(deferredQuote);
-    deferredQuote = undefined;
-  }
   if (kind === 'context') {
     const { context, language } = state;
     const key = JSON.stringify([kind, language, context?.etag ?? context]);
@@ -288,20 +404,30 @@ function renderReport(kind) {
       ].join(' · ');
     }
   } else if (kind === 'quota') {
-    const lines = state.quotaRows?.flatMap(([name, percentage]) => [quotaName(state.language, name), percentage]);
-    const key = JSON.stringify([kind, state.language, lines]);
+    const rows = state.quotaRows ?? [];
+    const key = JSON.stringify([kind, state.language, rows]);
     if (key !== reportContent) {
       reportContent = key;
       reportTitle.textContent = label('Model Quotas');
-      const cells = (lines?.length ? lines : [label('Quota unavailable')]).map(value => {
-        const cell = document.createElement('span');
-        cell.textContent = value;
-        return cell;
+      quotaReportMeters = [];
+      const cards = rows.map(pool => {
+        const meter = document.getElementById('quota-report-meter').content.firstElementChild.cloneNode(true);
+        meter.querySelector('.quota-report-name').textContent = quotaName(state.language, pool.name);
+        meter.querySelector('.quota-report-value').textContent = pool.percentage;
+        quotaReportMeters.push([pool, meter]);
+        return meter;
       });
-      quotaReportRows.replaceChildren(...cells);
+      if (!cards.length) {
+        const unavailable = document.createElement('span');
+        unavailable.textContent = label('Quota unavailable');
+        cards.push(unavailable);
+      }
+      quotaReportRows.replaceChildren(...cards);
     }
+    updateQuotaReportMeters();
     if (reportWasHidden || !wasQuota) api.reportQuota();
   }
+  positionReport();
   measureHitRegions();
 }
 
@@ -325,10 +451,6 @@ function showQuote(quote) {
   const remaining = bubbleRemaining(expiresAt);
   if (!remaining || !state?.showPet || (!state.showBubble && !interactive) ||
       (quote.dream && state.action.id !== 'sleeping')) return false;
-  if (!report.hidden) {
-    if (interactive) deferredQuote = quote;
-    return false;
-  }
   activeQuote = quote;
   line.textContent = text;
   bubble.dataset.bubbleStyle = style || 'speech';
@@ -408,25 +530,48 @@ function render(next) {
   const previous = state;
   state = next;
   const visibilityChanged = previous?.showPet !== next.showPet;
+  const motionChanged = Boolean(previous?.ignoreReducedMotion) !== Boolean(next.ignoreReducedMotion);
+  document.documentElement.toggleAttribute('data-ignore-reduced-motion', Boolean(next.ignoreReducedMotion));
   const languageChanged = previous?.language !== next.language;
+  if (previous?.side !== next.side) document.body.dataset.side = next.side;
+  if (languageChanged) {
+    document.documentElement.lang = next.language;
+    document.title = label(role === 'quota' ? 'Quota Ring' : role === 'context' ? 'Context Ring' : 'Desktop Pet');
+    closeReport.title = label('Close');
+    closeReport.setAttribute('aria-label', closeReport.title);
+  }
+  if (role !== 'character') {
+    renderQuotaRing(next.showQuotaRing, next.quotaFraction, next.quotaLabel);
+    renderContextRing(next.showContext, next.context, next.contextRingMode);
+    popover.refresh();
+    if (previous && next.compaction && (next.compaction.id !== previous.compaction?.id ||
+        next.compaction.count !== previous.compaction?.count) && role === 'context') showCompaction(next.compaction);
+    measureHitRegions();
+    return;
+  }
   const conversationChanged = previous?.conversationId !== next.conversationId;
   if (visibilityChanged) {
     character.hidden = !next.showPet;
-    document.body.toggleAttribute('data-rings-only', !next.showPet);
   }
-  if (languageChanged) {
-    document.documentElement.lang = next.language;
-    document.title = label('Desktop Pet');
+  if (languageChanged || previous?.hasClickRings !== next.hasClickRings) {
     character.setAttribute('aria-label', label('Pet {name}', { name: 'Gemini-chan' }));
-    character.title = label('Click to pet · Drag to move · Right-click for actions');
+    character.title = label(next.hasClickRings
+      ? 'Click to pet & toggle rings · Drag to move · Right-click for actions'
+      : 'Click to pet · Drag to move · Right-click for actions');
     toy.setAttribute('aria-label', label('Play with toy'));
     bubble.title = label('Pop speech bubble');
   }
-  if (previous?.side !== next.side) document.body.dataset.side = next.side;
+  if (previous && previous.activeSkinId !== next.activeSkinId) {
+    images.clear();
+    refreshSkin = true;
+  }
   const actionChanged = previous?.action.id !== next.action.id || previous.playbackToken !== next.playbackToken;
   const patted = previous && previous.patCount !== next.patCount;
-  if (next.showPet && (actionChanged || visibilityChanged)) video.load(next.action, next.playbackToken);
-  if (visibilityChanged) syncAnimation();
+  if (next.showPet && (actionChanged || visibilityChanged || refreshSkin)) {
+    video.load(next.action, next.playbackToken, refreshSkin);
+    refreshSkin = false;
+  }
+  if (visibilityChanged || motionChanged || next.overlayRestored) syncAnimation();
   if (patted && next.showPet) {
     makeHearts();
     kick(-2.7);
@@ -434,15 +579,12 @@ function render(next) {
   else if (previous && actionChanged && !next.action.video) kick(-1.5);
   if (next.action.id !== 'sleeping') {
     if (activeQuote?.dream) hideQuote();
-    if (deferredQuote?.dream) deferredQuote = undefined;
   }
   if (conversationChanged) {
     quotes.discardPending();
-    deferredQuote = undefined;
   }
   if (languageChanged || visibilityChanged) {
     quotes.reset();
-    deferredQuote = undefined;
     hideQuote();
   } else if (previous?.showBubble && !state.showBubble) {
     quotes.discardPending();
@@ -454,58 +596,74 @@ function render(next) {
   }
   if (previous && previous.toyBurst !== next.toyBurst && next.toy) makeHearts(true);
   if (next.showPet && actionChanged && next.action.id === 'eat_tokens') makeHearts(true);
-  renderQuotaRing(next.showQuotaRing, next.quotaFraction, next.quotaLabel);
-  renderContextRing(next.showContext, next.context, next.contextRingMode);
-  if (previous && next.compaction && (next.compaction.id !== previous.compaction?.id ||
+  if (previous && next.showCompactionOnPet && next.compaction && (next.compaction.id !== previous.compaction?.id ||
       next.compaction.count !== previous.compaction?.count)) showCompaction(next.compaction);
-  popover.refresh();
   measureHitRegions();
+  ensureTick();
 }
+
+// Chromium pointer screen coordinates are already global DIPs, irrespective
+// of the BrowserWindow's page zoom or the display's device scale.
+const screenPoint = ({ screenX, screenY }) => ({ x: screenX, y: screenY });
 
 function bindDrag(element, kind) {
   element.addEventListener('pointerdown', event => {
     if (event.button !== 0 || press) return;
     element.setPointerCapture(event.pointerId);
-    press = { element, id: event.pointerId, at: performance.now(), x: event.screenX,
+    press = { element, kind, id: event.pointerId, at: performance.now(), x: event.screenX,
       startX: event.screenX, startY: event.screenY,
       lastMove: event.timeStamp, tilt: 0 };
-    api.startDrag(!kind);
+    api.startDrag(screenPoint(event));
+    ensureTick();
   });
+}
 
-  element.addEventListener('pointermove', event => {
-    if (press?.element !== element || press.id !== event.pointerId) return;
-    const dx = event.screenX - press.x;
-    const elapsed = Math.max(8, event.timeStamp - press.lastMove);
-    press.tilt = clamp(dx / elapsed * 8, 10);
-    press.moving ||= !kind && Math.hypot(event.screenX - press.startX, event.screenY - press.startY) >= 5;
-    press.x = event.screenX;
-    press.lastMove = event.timeStamp;
-    api.moveDrag();
-  });
-
-  element.addEventListener('pointerup', async event => {
-    if (press?.element !== element || press.id !== event.pointerId) return;
-    const short = performance.now() - press.at < 500;
-    const alreadyLifted = lift > 0;
-    landing = alreadyLifted;
-    press = null;
-    const moved = await api.finishDrag();
-    if (kind) {
-      if (!moved && short) popover.toggle(kind);
-    } else if (moved && !alreadyLifted && !motion.matches) {
-      lift = 31;
-      landing = true;
-    } else if (!moved && short) api.headpat();
-  });
-
-  for (const event of ['pointercancel', 'lostpointercapture']) {
-    element.addEventListener(event, ({ pointerId }) => {
-      if (press?.element !== element || press.id !== pointerId) return;
-      landing = lift > 0;
-      press = null;
-      api.cancelDrag();
-    });
+document.addEventListener('pointermove', event => {
+  if (press?.id !== event.pointerId) return;
+  const dx = event.screenX - press.x;
+  const elapsed = Math.max(8, event.timeStamp - press.lastMove);
+  press.tilt = clamp(dx / elapsed * 8, 10);
+  if (!press.moving) {
+    const crossedThreshold = sample => Math.hypot(sample.screenX - press.startX, sample.screenY - press.startY) >= 5;
+    press.moving = crossedThreshold(event);
+    if (!press.moving) {
+      const crossed = event.getCoalescedEvents?.().find(crossedThreshold);
+      if (crossed) {
+        press.moving = true;
+        api.moveDrag(screenPoint(crossed));
+      }
+    }
   }
+  press.x = event.screenX;
+  press.lastMove = event.timeStamp;
+  api.moveDrag(screenPoint(event));
+}, true);
+
+document.addEventListener('pointerup', async event => {
+  if (press?.id !== event.pointerId) return;
+  const { kind, at } = press;
+  const short = performance.now() - at < 500;
+  const alreadyLifted = lift > 0;
+  landing = alreadyLifted;
+  press = null;
+  const moved = await api.finishDrag(screenPoint(event));
+  if (kind) {
+    if (!moved && short) popover.toggle(kind);
+  } else if (moved && !alreadyLifted && !motion.matches) {
+    lift = 31;
+    landing = true;
+  } else if (!moved && short) api.headpat();
+  ensureTick();
+}, true);
+
+for (const event of ['pointercancel', 'lostpointercapture']) {
+  document.addEventListener(event, ({ pointerId }) => {
+    if (press?.id !== pointerId) return;
+    landing = lift > 0;
+    press = null;
+    api.cancelDrag();
+    ensureTick();
+  }, true);
 }
 
 bindDrag(character);
@@ -531,7 +689,8 @@ document.addEventListener('keydown', event => {
   popover.close();
   if (state?.toy) api.putToyAway();
 });
-window.addEventListener('resize', measureHitRegions);
+closeReport.addEventListener('click', () => popover.close());
+window.addEventListener('resize', () => { positionReport(); measureHitRegions(); });
 document.addEventListener('visibilitychange', () => { syncAnimation(); measureHitRegions(); });
 motion.addEventListener('change', syncAnimation);
 const resizeObserver = new ResizeObserver(measureHitRegions);
@@ -543,24 +702,28 @@ resizeObserver.observe(contextRing);
 
 async function init() {
   const initial = await api.init();
+  role = initial.kind;
+  document.body.dataset.role = role;
+  positionRing(initial.ring);
+  api.onRingLayout(positionRing);
+  api.onDismissReport(() => popover.close());
   document.body.style.setProperty('--sidebar-width', initial.sidebarWidth + 'px');
-  for (const action of initial.actions) {
-    for (const url of action.frames) {
-      if (images.has(url)) continue;
-      const image = new Image();
-      image.alt = '';
-      image.draggable = false;
-      image.src = url;
-      images.set(url, image);
-    }
-  }
   api.onUpdate(render);
   api.onQuote(offerQuote);
   api.onChime(sound.play);
   api.onCursor(playToy.movePointer);
   api.onMeasure(measureHitRegions);
   render(initial);
+  if (role === 'quota') setInterval(() => {
+    if (quotaRing.hidden || document.hidden) return;
+    renderQuotaRing(state.showQuotaRing, state.quotaFraction, state.quotaLabel);
+    if (!report.hidden) {
+      updateQuotaReportMeters();
+      positionReport();
+    }
+  }, 15_000);
   offerQuote(initial.quote);
+  api.ready();
 }
 
 void init();

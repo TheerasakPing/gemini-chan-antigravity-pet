@@ -49,6 +49,10 @@ export function windowHitShape(rects, scale) {
   });
 }
 
+export function usesWindowShape(platform = process.platform, env = process.env) {
+  return platform === 'linux' && Boolean(env?.WAYLAND_DISPLAY || env?.XDG_SESSION_TYPE === 'wayland');
+}
+
 export function measureVisibleHitRegions(elements, shapes = new Map()) {
   return elements.filter(element => !element.hidden).map(element => {
     const { left, top, right, bottom } = element.getBoundingClientRect();
