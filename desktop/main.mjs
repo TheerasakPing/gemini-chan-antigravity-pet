@@ -3,10 +3,11 @@ import { watchFile } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  claimRoutineGreeting, desktopMask, desktopPidPath, desktopPositionKeys, desktopQuitPath, desktopScales, desktopToyPath,
+  claimRoutineGreeting, clearAutoStartDismissed, desktopHostPath, desktopMask, desktopPidPath, desktopPositionKeys, desktopQuitPath, desktopScales, desktopToyPath,
+  markAutoStartDismissed,
   unifiedConfigPath, readJson, readUnifiedConfig, resetDesktopPositions, setUnifiedConfig, watchUnifiedConfig, writeJson
 } from '../scripts/runtime-paths.mjs';
-import { clearDesktopRecord, desktopHeartbeatIntervalMs, sameDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
+import { clearDesktopRecord, currentDesktopHost, desktopHeartbeatIntervalMs, sameDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
 import { createCompactionTracker } from '../scripts/context-engine.mjs';
 import { readSkinMedia } from '../scripts/asset-resolver.mjs';
 import { evaluateRoutine } from '../scripts/routine.mjs';
@@ -16,11 +17,13 @@ import { loadCharacter } from './character-loader.mjs';
 import { usesWindowShape } from './hit-test.mjs';
 import { createOverlayInput, popupOverlayMenu } from './overlay-input.mjs';
 import { connectX11InputShape } from './x11-input-shape.mjs';
+import { createTaskbarHost } from './taskbar-host.mjs';
 import { baseSize, desktopAnchorPoint, dockedRingPoint, petNearHorizontalEdge, placeDesktopWindow,
   placeRingPair, placeRingWindow, sidebarWidth, visibleDesktopElements } from './layout.mjs';
 import { createLogger } from './logger.mjs';
 import { characterPack, createAntigravityAdapter } from './adapters/antigravity.mjs';
 import { formatQuotaAlert, formatQuotaReport } from './quota.mjs';
+import { createDesktopQuotaPoller } from './quota-fallback.mjs';
 import { createConversationBubbles, createPetPokes, createSleepTaps, createToyPlay, isPetting, isWorking } from '../sidecars/gemini_chan/interactions.mjs';
 import { bubbleDurationMs, minDisplayMs } from './quote-throttle.mjs';
 import { actionLabel, languages, quotaName, t } from '../sidecars/gemini_chan/i18n.mjs';
@@ -31,6 +34,7 @@ import { quotaEntries } from '../sidecars/gemini_chan/quota.mjs';
 const localFile = path => fileURLToPath(new URL(path, import.meta.url));
 const log = createLogger(join(dirname(unifiedConfigPath), 'desktop.log'));
 const mac = process.platform === 'darwin';
+const win = process.platform === 'win32';
 const x11 = process.platform === 'linux';
 const shapedInput = usesWindowShape(process.platform, process.env);
 const validScreenPoint = point => Number.isFinite(point?.x) && Number.isFinite(point?.y) &&
@@ -66,6 +70,7 @@ async function start() {
   const character = loadCharacter({ ...characterPack, skin: presentation.skin }, log);
   let assets = character;
   const source = createAntigravityAdapter(character);
+  const quotaPoller = createDesktopQuotaPoller();
   let actions = new Map(character.actions.map(action => [action.id, action]));
   const actionIds = new Set(actions.keys());
   const settings = {
@@ -85,6 +90,7 @@ async function start() {
   let visibleConversation;
   const petPokes = createPetPokes();
   const clips = createClipPlayback();
+  let actionSelectionRevision = 0;
   const toy = createToyPlay();
   const sleepTaps = createSleepTaps();
   const trackCompaction = createCompactionTracker();
@@ -113,6 +119,7 @@ async function start() {
   let quotaRowsKey;
   let quotaRows;
   let tray;
+  let taskbarHost;
   let trayMenuKey;
   let updateTimer;
   let inputTimer;
@@ -139,9 +146,11 @@ async function start() {
       webPreferences: { preload: localFile('./preload.cjs'), partition: 'overlay-' + kind,
         sandbox: true, contextIsolation: true, nodeIntegration: false }
     });
+    if (win) window.setSkipTaskbar?.(true);
     const page = window.webContents;
     const input = createOverlayInput(window, inputShape);
     const overlay = { kind, window, page, input, loading: true, reloadAttempts: 0 };
+    window.on('closed', () => input.dispose?.());
     overlays.set(kind, overlay);
     page.on('will-navigate', event => event.preventDefault());
     page.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -268,7 +277,33 @@ async function start() {
     for (const { window } of overlays.values()) if (!window.isDestroyed()) syncWindowLevel(window);
   }
 
+  // A user-initiated close suppresses auto-start for this Antigravity host.
+  function quitByUser() {
+    try {
+      const hostPid = currentDesktopHost(process.env.GEMINI_CHAN_HOST_PID);
+      if (hostPid) markAutoStartDismissed(hostPid);
+    } catch {}
+    app.quit();
+  }
+
+  function syncTaskbarHost(show) {
+    if (show && !exiting) {
+      taskbarHost ??= createTaskbarHost(BrowserWindow, {
+        title: character.name, icon: character.logoPath,
+        onClick: toggleVisibility,
+        onClose: quitByUser
+      });
+    } else {
+      taskbarHost?.destroy();
+      taskbarHost = undefined;
+    }
+  }
+
   async function syncDockVisibility(show) {
+    if (win) {
+      syncTaskbarHost(show);
+      return;
+    }
     if (!mac) {
       for (const { window } of overlays.values()) if (!window.isDestroyed()) window.setSkipTaskbar(!show);
       return;
@@ -534,14 +569,14 @@ async function start() {
       candidate = { id: 'error', key: 'error:' + until, complete: () => { finishedError = until; } };
     } else if (canPlay && !error) {
       if (poke) {
-        candidate = { id: poke.id, key: poke.token, complete: () => petPokes.finish(poke.token) };
+        candidate = { id: poke.id, key: poke.token, interactive: true, complete: () => petPokes.finish(poke.token) };
       } else if (toyAction) {
         const token = toy.playbackToken;
-        candidate = { id: toyAction, key: token, complete: at => toy.finish(token, at) };
+        candidate = { id: toyAction, key: token, interactive: true, complete: at => toy.finish(token, at) };
       } else if (playback.oneShotToken !== undefined) {
         const token = playback.oneShotToken;
         const sleepEdge = token === playback.sleepEdgeToken;
-        candidate = { id: normal, key: token, sleepEdge,
+        candidate = { id: normal, key: token, sleepEdge, routineAmbient: token === playback.ambientToken,
           ambientVideo: token === playback.ambientVideoToken, complete: () => {
             if (!sleepEdge && !playback.finishOneShot(token)) source.finishOneShot(token);
           } };
@@ -555,15 +590,19 @@ async function start() {
         } };
       }
     }
+    const previousClip = clips.active;
     const clip = clips.resolve(candidate, now, {
-      interrupt: candidate?.id === 'error' && clips.active?.key !== candidate.key ||
+      interrupt: candidate?.id === 'error' && previousClip?.key !== candidate.key ||
         drag?.character && drag.moving ||
-        clips.active?.ambientVideo && (snapshot.hasActiveWork || snapshot.recovering || snapshot.hookOneShotToken ||
+        candidate?.interactive && previousClip?.key !== candidate.key ||
+        previousClip?.routineAmbient && (settings.lockAction || normal === 'reset_hype') ||
+        previousClip?.ambientVideo && (snapshot.hasActiveWork || snapshot.recovering || snapshot.hookOneShotToken ||
           poke || normal === 'reset_hype') ||
-        clips.active?.sleepEdge && (snapshot.hasActiveWork || snapshot.recovering || playback.selected || settings.lockAction ||
+        previousClip?.sleepEdge && (snapshot.hasActiveWork || snapshot.recovering || playback.selected || settings.lockAction ||
           snapshot.hookOneShotToken || poke || normal === 'reset_hype') ||
-        poke?.id === 'pout_turn' && (clips.active?.id === 'sweat' || isPetting(clips.active?.id))
+        poke?.id === 'pout_turn' && (previousClip?.id === 'sweat' || isPetting(previousClip?.id))
     });
+    if (clip && clip !== previousClip) source.coverPose?.();
     const toyState = toyEligible && !clip ? 'idle' : 'busy';
     const id = dragAction(drag, clip?.id ?? (candidate?.id === normal ? 'idle' : normal));
     const normalAction = actions.get(id) ?? actions.get(source.idleAction) ?? assets.actions[0];
@@ -579,7 +618,7 @@ async function start() {
       fallbackFrame: assets.fallbackFrame, side: layoutSide, conversationId: visibleConversation, showBubble: settings.showBubble,
       showPet, showQuotaRing, language, sfxEnabled, ignoreReducedMotion, patCount, sleepyTapCount, compaction,
       quotaRingDisplay: presentation.quotaRingDisplay, contextRingDisplay: presentation.contextRingDisplay,
-      playbackToken: clip?.token,
+      playbackToken: clip?.token, immediateAction: clip?.interactive === true, actionSelectionRevision,
       quotaFraction: snapshot.primaryPool?.fraction,
       quotaResetTime: snapshot.primaryPool?.resetTime,
       quotaSelection,
@@ -644,6 +683,7 @@ async function start() {
   function selectToy(kind) {
     if (kind && !presentation.showPet) return;
     toy.select(kind);
+    if (kind && clips.active?.routineAmbient) clips.cancel(Date.now());
     playback.interrupt();
     source.interact();
     update();
@@ -654,6 +694,7 @@ async function start() {
       if (!setUnifiedConfig({ autoMode: id === null, pinned: id })) return;
     }
     clips.cancel(Date.now());
+    actionSelectionRevision++;
     petPokes.reset();
     playback.select(id, { oneShot: actions.get(id)?.oneShot });
     source.interact();
@@ -756,6 +797,7 @@ async function start() {
         }))
       })),
       shared(mac ? 'Show Dock Icon' : 'Show Taskbar Icon', 'showDockIcon'),
+      shared('Auto-Start with Antigravity', 'autoStartDesktop'),
       { label: label('Quota Ring'), submenu: quotaEntries.map(({ id, name }) => ({
         label: quotaName(language, name), type: 'radio', checked: prefs.quotaSelection === id,
         click: () => changePresentation('quotaSelection', id)
@@ -790,7 +832,7 @@ async function start() {
       { label: label(overlayHidden ? 'Show Desktop Window' : 'Hide Desktop Window'),
         accelerator: visibilityShortcut, click: toggleVisibility },
       { type: 'separator' },
-      { label: label('Close All Desktop Windows'), click: () => app.quit() }
+      { label: label('Close All Desktop Windows'), click: quitByUser }
     ]);
   }
 
@@ -975,13 +1017,15 @@ async function start() {
   };
   app.on('activate', restore);
   app.on('second-instance', restore);
-  const stopWatchdog = watchDesktopParent(process.env.GEMINI_CHAN_HOST_PID, () => app.quit());
+  const stopWatchdog = watchDesktopParent(process.env.GEMINI_CHAN_HOST_PID, () => app.quit(), { hostPath: desktopHostPath });
   app.on('before-quit', () => {
     exiting = true;
     globalShortcut.unregisterAll();
     clearInterval(updateTimer);
     clearInterval(inputTimer);
     clearTimeout(dockHideTimer);
+    taskbarHost?.destroy();
+    taskbarHost = undefined;
     clearInterval(heartbeatTimer);
     clearInterval(quitTimer);
     stopWatchdog?.();
@@ -1032,9 +1076,11 @@ async function start() {
     if (!overlayHidden || Date.now() - lastUpdate >= 2000) update();
   }, 300);
   const toyWatcher = watchFile(desktopToyPath, { interval: 100, persistent: false }, () => update());
+  quotaPoller.start();
   app.once('before-quit', () => {
     configMonitor.close();
     toyWatcher.stop();
+    quotaPoller.stop();
   });
 
   try {

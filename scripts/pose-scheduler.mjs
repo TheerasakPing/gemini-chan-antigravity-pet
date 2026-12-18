@@ -62,10 +62,15 @@ export function createPoseScheduler() {
   function enter(next, now) {
     phase = next;
     rotateAt = now + workPoseMs;
+    shownAt = now;
     return show(next, now);
   }
 
-  return (next, now, { work = isWorkPhase(next) ? next : null, immediate = false, recovering = false } = {}) => {
+  return (next, now, { work = isWorkPhase(next) ? next : null, immediate = false, recovering = false, covered = false } = {}) => {
+    if (covered) {
+      phase = idleAt = undefined;
+      return next;
+    }
     if (immediate || (!work && immediatePoses.has(next))) {
       phase = idleAt = undefined;
       return show(next, now);
@@ -73,7 +78,7 @@ export function createPoseScheduler() {
     if (!work) {
       if (phase) {
         idleAt ??= now;
-        if (now - idleAt < workToIdleHoldMs) return pose;
+        if (now - idleAt < workToIdleHoldMs || now - shownAt < minPoseDwellMs) return pose;
         phase = idleAt = undefined;
       }
       return show(next, now);

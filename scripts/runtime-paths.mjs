@@ -36,6 +36,8 @@ export const quotaRefreshPath = join(runtime, 'quota-refresh.json');
 export const desktopLauncherPath = join(runtime, 'desktop-launcher.json');
 export const desktopPidPath = join(runtime, 'desktop-pet.pid');
 export const desktopQuitPath = join(runtime, 'desktop-pet-quit.json');
+export const desktopAutoStartPath = join(runtime, 'desktop-autostart.json');
+export const desktopHostPath = join(runtime, 'desktop-host.json');
 export const desktopRuntimeDir = join(runtime, 'desktop-runtime');
 
 export function readJson(path) {
@@ -117,7 +119,7 @@ const booleanDefaults = {
   showPet: true, showQuotaRing: true, showContextRing: true,
   sfxEnabled: false, showBubble: true, quietBubbles: true, alwaysOnTop: true, showDockIcon: false,
   showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: true, checkUpdates: true, autoMode: true,
-  ignoreReducedMotion: false
+  ignoreReducedMotion: false, autoStartDesktop: false
 };
 const pinnableActions = new Set(JSON.parse(readFileSync(new URL('../sidecars/gemini_chan/actions.json', import.meta.url), 'utf8'))
   .filter(action => action.oneShot !== true).map(action => action.id));
@@ -143,6 +145,67 @@ const lockWait = new Int32Array(new SharedArrayBuffer(4));
 
 export function desktopMask(config) {
   return displayKeys.reduce((mask, key, index) => mask | (config[key] ? 1 << index : 0), 0);
+}
+
+// On Windows, hooks are invoked via a short-lived cmd.exe so process.ppid exits immediately.
+// The sidecar shares Antigravity's lifetime and records the host PID for hook auto-start and watchdog rebinding.
+export function recordDesktopHost(path = desktopHostPath, { hostPid = process.ppid, sidecarPid = process.pid } = {}) {
+  writeJson(path, { hostPid, sidecarPid });
+}
+
+const autoStartDismissWindowMs = 12 * 3600_000;
+
+function dismissedInState(state, now = Date.now(), signal = process.kill, currentHostPid) {
+  if (!state?.dismissedAt) return false;
+  if (Number.isSafeInteger(currentHostPid) && currentHostPid > 1 &&
+      Number.isSafeInteger(state.hostPid) && state.hostPid > 1 && state.hostPid !== currentHostPid) {
+    return false;
+  }
+  if (Number.isSafeInteger(state.hostPid) && state.hostPid > 1) {
+    try { signal(state.hostPid, 0); }
+    catch (err) { if (err.code === 'ESRCH') return false; }
+  }
+  if (now - state.dismissedAt > autoStartDismissWindowMs) return false;
+  return true;
+}
+
+export function isAutoStartDismissed(path = desktopAutoStartPath, now = Date.now(), signal = process.kill, currentHostPid) {
+  return dismissedInState(readJson(path), now, signal, currentHostPid);
+}
+
+export function markAutoStartDismissed(hostPid, path = desktopAutoStartPath, now = Date.now()) {
+  return withFileLock(path, () => {
+    const state = readJson(path) ?? {};
+    writeJson(path, {
+      ...state, dismissedAt: now,
+      hostPid: Number.isSafeInteger(hostPid) && hostPid > 1 ? hostPid : null
+    });
+  });
+}
+
+export function clearAutoStartDismissed(path = desktopAutoStartPath) {
+  return withFileLock(path, () => {
+    const state = readJson(path);
+    if (!state?.dismissedAt) return true;
+    writeJson(path, { ...state, dismissedAt: null, hostPid: null });
+    return true;
+  });
+}
+
+export function claimAutoStartAttempt(path = desktopAutoStartPath, now = Date.now(), cooldownMs = 10_000, {
+  signal = process.kill, currentHostPid, respectDismissal = false, dismissGuardMs = 0
+} = {}) {
+  return withFileLock(path, () => {
+    const state = readJson(path) ?? {};
+    if (respectDismissal && dismissedInState(state, now, signal, currentHostPid) &&
+        (!dismissGuardMs || now - state.dismissedAt <= dismissGuardMs)) {
+      return false;
+    }
+    if (Number.isFinite(state.lastAttemptAt) && now >= state.lastAttemptAt &&
+        now - state.lastAttemptAt < cooldownMs) return false;
+    writeJson(path, { ...state, dismissedAt: null, hostPid: null, lastAttemptAt: now });
+    return true;
+  });
 }
 
 function normalizeRingDisplay(mode, visible) {
@@ -204,27 +267,45 @@ function migrateConfig(path, legacyDesktop, stored) {
   });
 }
 
-function sameLock(lock, owner) {
-  const current = statSync(lock, { throwIfNoEntry: false });
-  return current?.ino === owner.ino && current.dev === owner.dev;
+function isWindowsPlatform() {
+  return process.platform === 'win32' || process.env.OS === 'Windows_NT';
 }
 
 function isWindowsLockContention(error) {
-  return process.platform === 'win32' && ['EACCES', 'EPERM', 'EBUSY'].includes(error.code);
+  return isWindowsPlatform() && ['EACCES', 'EPERM', 'EBUSY'].includes(error.code);
+}
+
+function unlinkOwnedLock(lock, ownerToken) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      if (readFileSync(lock, 'utf8') === ownerToken) unlinkSync(lock);
+      return;
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+      if (!isWindowsLockContention(error) || attempt >= 7) throw error;
+      Atomics.wait(lockWait, 0, 0, 5 * (attempt + 1));
+    }
+  }
 }
 
 function reclaimLock(lock) {
   try {
     const owner = statSync(lock);
-    const [pid, writtenAt] = readFileSync(lock, 'utf8').split(':').map(Number);
+    const content = readFileSync(lock, 'utf8');
+    const [pid, writtenAt] = content.split(':').map(Number);
     let stale = false;
     if (Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff) {
       try { process.kill(pid, 0); }
-      catch (error) { stale = error.code === 'ESRCH'; }
+      catch (error) {
+        // Windows does not consistently support signal 0 for the current process.
+        stale = error.code === 'ESRCH' && !(isWindowsPlatform() && pid === process.pid);
+      }
     } else {
       stale = Date.now() - (Number.isFinite(writtenAt) && writtenAt > 0 ? writtenAt : owner.mtimeMs) > 2000;
     }
-    if (stale && sameLock(lock, owner)) unlinkSync(lock);
+    // Compare the complete owner token before unlinking; Windows file IDs from
+    // path stats and open handles are not consistent across all filesystems.
+    if (stale && readFileSync(lock, 'utf8') === content) unlinkSync(lock);
   } catch (error) {
     if (error.code !== 'ENOENT' && !isWindowsLockContention(error)) throw error;
   }
@@ -247,17 +328,14 @@ export function withFileLock(path, write) {
       Atomics.wait(lockWait, 0, 0, Math.min(5, remaining));
     }
   }
-  const owner = fstatSync(fd);
+  let ownerToken;
   try {
-    writeFileSync(fd, process.pid + ':' + Date.now());
+    ownerToken = process.pid + ':' + Date.now() + ':' + (++writeSequence);
+    writeFileSync(fd, ownerToken);
     return write();
   } finally {
     closeSync(fd);
-    try {
-      if (sameLock(lock, owner)) unlinkSync(lock);
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-    }
+    if (ownerToken) unlinkOwnedLock(lock, ownerToken);
   }
 }
 
@@ -488,7 +566,11 @@ export function readRegularText(path) {
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const opened = fstatSync(fd);
-    if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino) {
+    const sameIdentity = opened.dev === entry.dev && opened.ino === entry.ino;
+    const sameWindowsMetadata = isWindowsPlatform() && opened.size === entry.size &&
+      opened.mtimeMs === entry.mtimeMs && opened.ctimeMs === entry.ctimeMs &&
+      opened.birthtimeMs === entry.birthtimeMs;
+    if (!opened.isFile() || (!sameIdentity && !sameWindowsMetadata)) {
       throw new Error('File changed while opening');
     }
     return readFileSync(fd, 'utf8');

@@ -12,6 +12,7 @@ const copy = {
   'Ignore Reduced Motion': ['忽略系统减少动画设置', 'OS のアニメーション設定を無視', '忽略系統減少動態效果設定'],
   'Edge Inset': ['贴边缩进', '画面端の余白詰め', '螢幕邊緣留白'],
   'Show Dock Icon': ['在程序坞显示图标', 'Dock にアイコンを表示', '在 Dock 顯示圖示'],
+  'Auto-Start with Antigravity': ['随 Antigravity 自动启动', 'Antigravity と同時に自動起動', '隨 Antigravity 自動啟動'],
   'Show Taskbar Icon': ['在任务栏显示图标', 'タスクバーにアイコンを表示', '在工作列顯示圖示'],
   'Show Dock / Taskbar Icon': ['在程序坞/任务栏显示图标', 'Dock・タスクバーにアイコンを表示', '在 Dock／工作列顯示圖示'],
   'Click to pet & toggle rings · Drag to move · Right-click for actions': ['点击摸头并切换圆环 · 拖动移动 · 右键打开菜单', 'クリックでなでる・メーター切替 · ドラッグで移動 · 右クリックでメニュー', '點擊摸頭並切換圓環 · 拖曳移動 · 按右鍵開啟選單'],

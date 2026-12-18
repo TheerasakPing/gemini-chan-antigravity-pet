@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, watchFile } from 'node:fs';
-import { dirname, extname, join } from 'node:path';
+import { dirname, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { discoverSkinPacks, resolveActiveSkinId, resolveCharacterAssets } from '../../scripts/asset-resolver.mjs';
 import { createDesktopController } from '../../scripts/desktop-pet.mjs';
@@ -11,9 +11,9 @@ import { createLogger } from '../../desktop/logger.mjs';
 import { SidecarApp, Response } from 'sidecar_sdk';
 import { findHostAppDataDir } from '../../scripts/context-engine.mjs';
 import {
-  countRunningHookSessions, customQuotesPath, hookStatePath, quotaRefreshPath, quotaSnapshotPath, isConversationId,
-  claimRoutineGreeting, desktopMask, desktopRuntimeDir, desktopToyPath, displayKeys, readActiveConversation, readContextSnapshot, readHookState, readUnifiedConfig, reportVisibleConversation,
-  readJson, readRegularText, setUnifiedConfig, settingsPath, toggleDesktopMask, withFileLock, writeAtomic, writeContextSnapshot, writeJson
+  claimAutoStartAttempt, claimRoutineGreeting, clearAutoStartDismissed, countRunningHookSessions, customQuotesPath, hookStatePath, quotaRefreshPath, quotaSnapshotPath, isConversationId,
+  desktopMask, desktopRuntimeDir, desktopToyPath, displayKeys, readActiveConversation, readContextSnapshot, readHookState, readUnifiedConfig, recordDesktopHost, reportVisibleConversation,
+  readJson, readRegularText, setUnifiedConfig, settingsPath, toggleDesktopMask, unifiedConfigPath, withFileLock, writeAtomic, writeContextSnapshot, writeJson
 } from '../../scripts/runtime-paths.mjs';
 import { createContextSource } from './context.mjs';
 import { createConversationBubbles, createPetPokes, createSleepTaps, isPetting, isWorking } from './interactions.mjs';
@@ -31,6 +31,8 @@ try {
   const runtimeDir = dirname(desktopRuntimeDir);
   writeAtomic(join(runtimeDir, 'node-path'), process.execPath + '\n');
 } catch {}
+
+try { recordDesktopHost(); } catch {}
 
 if (process.platform === 'win32') {
   try {
@@ -272,7 +274,10 @@ function contextFor(data, hook, now, activate = false) {
   const id = paneConversation(data);
   const activeHook = isConversationId(hook?.conversationId) ? hook : hook?.contextActivity;
   const selected = id === undefined ? readActiveConversation(undefined, undefined, now) : id;
-  const target = contextSource.select(selected, activeHook, hostAppDataDir);
+  const hookAppDataDir = id === undefined && typeof activeHook?.appDataDir === 'string' &&
+    isAbsolute(activeHook.appDataDir) && (!selected || activeHook.conversationId === selected)
+    ? activeHook.appDataDir : undefined;
+  const target = contextSource.select(selected, activeHook, hookAppDataDir ?? hostAppDataDir);
   const activity = activeHook?.eventId ?? activeHook?.updatedAt;
   const activatedAt = data?.activatedAt ?? now;
   const newActivation = activate && (lastContextActivation?.id !== id ||
@@ -380,7 +385,7 @@ function snapshot(data, now = Date.now(), announceEvents = true, context) {
     const until = hook.errorUntil;
     candidate = { id: 'error', key: 'error:' + until, complete: () => { finishedError = until; } };
   } else if (poke && !error) {
-    candidate = { id: poke.id, key: poke.token, complete: () => petPokes.finish(poke.token) };
+    candidate = { id: poke.id, key: poke.token, interactive: true, complete: () => petPokes.finish(poke.token) };
   } else if (manualOneShot) {
     const manual = manualOneShot;
     candidate = { id: manual.id, key: manual, complete: () => {
@@ -401,12 +406,15 @@ function snapshot(data, now = Date.now(), announceEvents = true, context) {
         complete: at => idleState.finish(autoPose, at, key) };
     }
   }
+  const previousClip = clips.active;
   const clip = clips.resolve(candidate, now, {
-    interrupt: candidate?.id === 'error' && clips.active?.key !== candidate.key ||
-      (clips.active?.routineAmbient || clips.active?.sleepEdge) &&
-        (work || recovering || hookOneShot?.token || !settings.autoMode || poke || manualOneShot || state === 'reset_hype') ||
-      poke?.id === 'pout_turn' && (clips.active?.id === 'sweat' || isPetting(clips.active?.id))
+    interrupt: candidate?.id === 'error' && previousClip?.key !== candidate.key ||
+      Boolean(poke && previousClip?.key !== poke.token) ||
+      previousClip?.routineAmbient && (!settings.autoMode || manualOneShot || state === 'reset_hype') ||
+      previousClip?.sleepEdge && (work || recovering || hookOneShot?.token || !settings.autoMode || manualOneShot || state === 'reset_hype') ||
+      poke?.id === 'pout_turn' && (previousClip?.id === 'sweat' || isPetting(previousClip?.id))
   });
+  if (clip && clip !== previousClip && !candidate?.routineAmbient) schedulePose(state, now, { covered: true });
   state = clip?.id ?? (candidate && candidate.id === autoPose ? 'idle' : autoPose);
   if (state !== 'sleeping') {
     sleepTaps.reset();
@@ -422,6 +430,7 @@ function snapshot(data, now = Date.now(), announceEvents = true, context) {
     update: updates.available(presentation.checkUpdates),
     context: context ?? contextFor(data, hook, now),
     oneShotToken: clip?.token,
+    immediateAction: clip?.interactive === true,
     ambientVideo: clip?.ambientVideo === true,
     desktopPet: desktopStatus(),
     desktopSide: presentation.side,
@@ -497,7 +506,7 @@ function browserAppBundle() {
   return () => {
     try {
       const parts = ['i18n-th.mjs', 'i18n.mjs', 'quotes.mjs', 'sfx.mjs', 'quota-format.mjs', '../../scripts/context-display.mjs',
-        '../../desktop/quote-throttle.mjs', '../../scripts/lru-cache.mjs', 'app.js']
+        '../../desktop/quote-throttle.mjs', '../../scripts/lru-cache.mjs', '../../scripts/loop-boundary.mjs', 'app.js']
         .map(file => strip(readFileSync(new URL('./' + file, import.meta.url), 'utf8')));
       const body = '(() => {\n"use strict";\n' + parts.join('\n') + '\n})();\n';
       return new Response(body, { contentType: mime['.js'], headers: noStore });
@@ -538,6 +547,9 @@ function saveShared(data, patch) {
   const config = readUnifiedConfig();
   if (displayKeys.some(key => Object.hasOwn(patch, key)) ||
       Object.hasOwn(patch, 'quotaRingDisplay') || Object.hasOwn(patch, 'contextRingDisplay')) {
+    if (desktopMask(config) !== 0) {
+      try { clearAutoStartDismissed(); } catch {}
+    }
     reconcileDesktop(config);
   }
   if (patch.checkUpdates === true) void updates.check();
@@ -572,7 +584,11 @@ app.api('/api/desktop-pet/toggle', data => {
   if (!saved) {
     return jsonResponse({ error: 'Could not save desktop visibility.' }, 409);
   }
-  reconcileDesktop(readUnifiedConfig());
+  const nextConfig = readUnifiedConfig();
+  if (desktopMask(nextConfig) !== 0) {
+    try { clearAutoStartDismissed(); } catch {}
+  }
+  reconcileDesktop(nextConfig);
   return snapshot(data, now, true, context || undefined);
 }, 'POST');
 app.api('/api/desktop-pet/side', data => saveShared(data, { side: data?.side }), 'POST');
@@ -655,6 +671,15 @@ app.api('/api/quota/refresh', async data => {
 let lastStopId = readJson(hookStatePath)?.lastStopEvent?.id;
 
 await app.run();
+if (process.env.GEMINI_CHAN_DISABLE_AUTOSTART !== '1' && readJson(unifiedConfigPath)) {
+  const initialConfig = readUnifiedConfig();
+  const status = desktopPet.status();
+  if (initialConfig.autoStartDesktop && desktopMask(initialConfig) !== 0 &&
+      status.available && !status.running &&
+      claimAutoStartAttempt(undefined, undefined, undefined, { currentHostPid: process.ppid, respectDismissal: true })) {
+    reconcileDesktop(initialConfig);
+  }
+}
 watchFile(quotaRefreshPath, { interval: 1000, persistent: false }, current => {
   if (current.mtimeMs) void refreshQuota();
 });
