@@ -40,6 +40,9 @@ const quotaRows = new Map();
 let data;
 let shown;
 let language;
+let usdToThbRate = null;
+let usdToThbRateDate = null;
+let lastApiValueArgs = null;
 let pickers;
 let pickersByCharacter;
 const label = (key, values) => t(language, key, values);
@@ -723,7 +726,7 @@ function renderSettings(config) {
     ].map(({ id, name, names }) => {
       const option = document.createElement('option');
       option.value = id;
-      option.textContent = names?.[language] ?? name;
+      option.textContent = names?.[language] ?? label(name);
       return option;
     }));
   }
@@ -762,19 +765,21 @@ cycleButton.addEventListener('click', () => {
 });
 
 function renderApiValue(value, cycle, cycleId, period = 'weekly', manual = false) {
-  const key = JSON.stringify([value, cycle, cycleId, period, language, manual]);
+  lastApiValueArgs = [value, cycle, cycleId, period, manual];
+  const key = JSON.stringify([value, cycle, cycleId, period, language, manual, usdToThbRate, usdToThbRateDate]);
   if (key === apiValueKey) return;
   apiValueKey = key;
   const count = number => Number.isFinite(number) ? number.toLocaleString(language) : '—';
-  const dollars = number => {
-    if (!Number.isFinite(number)) return '—';
-    const format = new Intl.NumberFormat(language, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    if (number > 0 && number < 0.01) return '< $' + format.format(0.01);
-    return '$' + format.format(number);
+  const baht = number => {
+    if (!Number.isFinite(number) || !Number.isFinite(usdToThbRate)) return '—';
+    const amount = number * usdToThbRate;
+    return new Intl.NumberFormat('th-TH', {
+      style: 'currency', currency: 'THB', minimumFractionDigits: 2, maximumFractionDigits: 2
+    }).format(number > 0 && amount < 0.01 ? 0.01 : amount);
   };
   const setAmount = (id, text) => {
     const node = $(id);
-    if (text.startsWith('$')) {
+    if (text.startsWith('฿') || text.startsWith('THB')) {
       const prefix = document.createElement('span');
       prefix.className = 'api-value-approx';
       prefix.textContent = '≈';
@@ -795,15 +800,15 @@ function renderApiValue(value, cycle, cycleId, period = 'weekly', manual = false
   cycleButton.textContent = manual ? label(duration) : caption.replace('Claude / GPT', 'Claude/GPT');
   cycleButton.title = label('Switch API period to {period}', { period: label(period === '5h' ? 'Weekly' : '5h') });
   cycleButton.setAttribute('aria-label', caption + '. ' + cycleButton.title);
-  setAmount('api-value-cost', dollars(value?.costUsd));
-  setAmount('api-value-cycle-cost', dollars(cycle?.costUsd));
+  setAmount('api-value-cost', baht(value?.costUsd));
+  setAmount('api-value-cycle-cost', baht(cycle?.costUsd));
   const rate = percent(value?.hitRate);
   for (const [prefix, usage] of [['api-value-cache', value], ['api-value-cycle-cache', cycle]]) {
     const summary = $(prefix + '-summary');
     const priced = Number.isFinite(usage?.savingsUsd);
     const tokens = Number.isFinite(usage?.readTokens) ? contextTokenCount(usage.readTokens) : null;
     summary.dataset.saved = String(priced && usage.savingsUsd > 0);
-    summary.textContent = priced ? label('Saved {amount}', { amount: dollars(usage.savingsUsd) }) : '';
+    summary.textContent = priced ? label('Saved {amount}', { amount: baht(usage.savingsUsd) }) : '';
     setText(prefix + '-hits', tokens ? label('{tokens} cache hit', { tokens })
       : priced ? '' : label('Cache details unavailable'));
   }
@@ -813,8 +818,8 @@ function renderApiValue(value, cycle, cycleId, period = 'weekly', manual = false
   setText('api-value-writes', count(value?.writeTokens));
   setText('api-value-output', count(value?.outputTokens));
   setText('api-value-total', count(value?.totalTokens));
-  setText('api-value-read-cost', dollars(value?.cacheReadUsd));
-  setText('api-value-full-price', dollars(value?.fullInputUsd));
+  setText('api-value-read-cost', baht(value?.cacheReadUsd));
+  setText('api-value-full-price', baht(value?.fullInputUsd));
   const cycleSection = $('api-value-cycle-section');
   cycleSection.hidden = !cycle;
   if (cycle) {
@@ -823,14 +828,21 @@ function renderApiValue(value, cycle, cycleId, period = 'weekly', manual = false
       : label('{pool} cycle · {count} chats', { pool, count: count(cycle.conversations ?? 0) });
     const cycleRate = percent(cycle.hitRate);
     setText('api-value-cycle-scope', chats);
-    setText('api-value-cycle-saved', dollars(cycle.savingsUsd));
+    setText('api-value-cycle-saved', baht(cycle.savingsUsd));
     setText('api-value-cycle-cache', count(cycle.readTokens) + (cycleRate === null ? '' : ' · ' + cycleRate));
     setText('api-value-cycle-total', count(cycle.totalTokens));
-    setText('api-value-cycle-full-price', dollars(cycle.fullInputUsd));
+    setText('api-value-cycle-full-price', baht(cycle.fullInputUsd));
   }
   const note = value?.unpricedCalls || cycle?.unpricedCalls ? label('Some model calls have no list price') : '';
   setText('api-value-note', note);
   $('api-value-note').hidden = !note;
+  const fxNote = $('api-value-fx-note');
+  if (fxNote) {
+    fxNote.textContent = Number.isFinite(usdToThbRate)
+      ? label('Converted from USD at {rate} THB/USD · {date}', { rate: usdToThbRate.toFixed(4), date: usdToThbRateDate ?? '' })
+      : label('THB conversion rate unavailable');
+    fxNote.hidden = false;
+  }
 }
 
 function renderContext(context) {
@@ -1215,4 +1227,30 @@ async function start() {
   }
 }
 
+async function loadUsdThbRate() {
+  const cacheKey = 'gemini-chan-usd-thb-rate';
+  try {
+    const cached = JSON.parse(localStorage.getItem(cacheKey) ?? 'null');
+    if (Number.isFinite(cached?.rate) && cached.rate > 0 && cached.date) {
+      usdToThbRate = cached.rate;
+      usdToThbRateDate = cached.date;
+      if (lastApiValueArgs) { apiValueKey = null; renderApiValue(...lastApiValueArgs); }
+    }
+  } catch { /* Ignore malformed local cache. */ }
+  try {
+    const response = await fetch('https://api.frankfurter.app/latest?from=USD&to=THB', { cache: 'no-store' });
+    if (!response.ok) throw new Error(`Exchange-rate request failed: ${response.status}`);
+    const result = await response.json();
+    const rate = result?.rates?.THB;
+    if (!Number.isFinite(rate) || rate <= 0 || typeof result.date !== 'string') throw new Error('Invalid USD/THB rate payload');
+    usdToThbRate = rate;
+    usdToThbRateDate = result.date;
+    localStorage.setItem(cacheKey, JSON.stringify({ rate, date: result.date }));
+    if (lastApiValueArgs) { apiValueKey = null; renderApiValue(...lastApiValueArgs); }
+  } catch {
+    if (lastApiValueArgs && !Number.isFinite(usdToThbRate)) { apiValueKey = null; renderApiValue(...lastApiValueArgs); }
+  }
+}
+
 void start();
+void loadUsdThbRate();
