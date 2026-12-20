@@ -234,10 +234,10 @@ test('pajamas auto-apply at 22:00 with partial override, manual selection and fe
   }
 });
 
-test('all eight released actions and greetings have four-language copy', () => {
+test('all eight released actions and greetings have five-language copy', () => {
   const read = name => JSON.parse(readFileSync(new URL('../sidecars/gemini_chan/' + name, import.meta.url), 'utf8'));
   const live = read('actions.json').map(({ id }) => id);
-  for (const suffix of ['', '-zh', '-zh-TW', '-ja']) {
+  for (const suffix of ['', '-zh', '-zh-TW', '-ja', '-th']) {
     const book = read('quotes' + suffix + '.json');
     const pick = createQuotePicker(mergeQuotes(live, book), () => 0);
     for (const id of newIds) {

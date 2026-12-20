@@ -30,7 +30,7 @@ import { mergeLocalizedQuotes } from './quotes.mjs';
 import { completionCue, soundForAction } from './sfx.mjs';
 import { formatCountdown, formatPercent, weeklyQuotaMeter } from './quota-format.mjs';
 import { boundQuotaTier, emptyQuota, exhaustedQuotaFamilies, freshQuota, quotaGroups, quotaPool, quotaRefreshIntervalMs, quotaSignals } from './quota.mjs';
-import { fetchAgyQuota } from './quota-client.mjs';
+import { fetchAgyQuota, readAntigravityAccountFingerprint } from './quota-client.mjs';
 import { createUpdateChecker } from './update-checker.mjs';
 
 try {
@@ -57,7 +57,8 @@ const builtInQuotes = readConfig('./quotes.json');
 const localizedQuotes = {
   zh: readConfig('./quotes-zh.json'),
   'zh-TW': readConfig('./quotes-zh-TW.json'),
-  ja: readConfig('./quotes-ja.json')
+  ja: readConfig('./quotes-ja.json'),
+  th: readConfig('./quotes-th.json')
 };
 const actionIds = actions.map(action => action.id);
 const availableActionIds = new Set(actionIds);
@@ -182,14 +183,36 @@ let lastActivity = Date.now();
 let lastBusy = 0;
 let quotaUpdatedAt = 0;
 let quotaChecked = false;
+let quotaAccountFingerprint = readAntigravityAccountFingerprint();
+let quotaRefreshQueued = false;
 const resetMs = 8000;
 
 const storedQuota = readJson(quotaSnapshotPath);
-quota = freshQuota(storedQuota?.quota, storedQuota?.quotaUpdatedAt);
+const storedQuotaMatchesAccount = Boolean(quotaAccountFingerprint &&
+  storedQuota?.accountFingerprint === quotaAccountFingerprint);
+quota = storedQuotaMatchesAccount
+  ? freshQuota(storedQuota?.quota, storedQuota?.quotaUpdatedAt) : emptyQuota;
 if (quota.available) {
   lastAvailableQuota = quota;
   quotaUpdatedAt = storedQuota.quotaUpdatedAt;
   quotaChecked = true;
+}
+
+function clearQuotaForAccountChange(nextFingerprint) {
+  quotaAccountFingerprint = nextFingerprint;
+  quota = lastAvailableQuota = emptyQuota;
+  quotaUpdatedAt = 0;
+  resetUntil = 0;
+  quotaChecked = true;
+  publishQuotaSnapshot();
+}
+
+function checkQuotaAccount() {
+  const current = readAntigravityAccountFingerprint({ appDataDir: hostAppDataDir });
+  if (current === quotaAccountFingerprint) return false;
+  clearQuotaForAccountChange(current);
+  void refreshQuota();
+  return true;
 }
 
 function refreshQuota() {
@@ -197,12 +220,21 @@ function refreshQuota() {
     // Each caller waits for at most the active and one trailing command.
     queuedQuotaRequest ??= quotaRequest.then(() => {
       queuedQuotaRequest = undefined;
+      quotaRefreshQueued = false;
       return refreshQuota();
     });
     return queuedQuotaRequest;
   }
   quotaRequest = (async () => {
+    const accountBefore = readAntigravityAccountFingerprint({ appDataDir: hostAppDataDir });
+    if (accountBefore !== quotaAccountFingerprint) clearQuotaForAccountChange(accountBefore);
     const next = await fetchAgyQuota().catch(() => emptyQuota);
+    const accountAfter = readAntigravityAccountFingerprint({ appDataDir: hostAppDataDir });
+    if (accountAfter !== accountBefore) {
+      clearQuotaForAccountChange(accountAfter);
+      quotaRefreshQueued = true;
+      return;
+    }
     const now = Date.now();
     if (next.available) {
       if (quotaSignals(lastAvailableQuota, next).reset) resetUntil = now + resetMs;
@@ -213,7 +245,13 @@ function refreshQuota() {
     }
     quotaChecked = true;
     publishQuotaSnapshot();
-  })().finally(() => { quotaRequest = null; });
+  })().finally(() => {
+    quotaRequest = null;
+    if (quotaRefreshQueued && !queuedQuotaRequest) {
+      quotaRefreshQueued = false;
+      void refreshQuota();
+    }
+  });
   return quotaRequest;
 }
 
@@ -232,14 +270,16 @@ function publishQuotaSnapshot() {
     withFileLock(quotaSnapshotPath, () => {
       const now = Date.now();
       const { updatedAt = 0, ...previous } = readJson(quotaSnapshotPath) ?? {};
-      const newer = previous.quotaUpdatedAt > quotaUpdatedAt;
+      const previousAccountMatches = Boolean(quotaAccountFingerprint && previous.accountFingerprint === quotaAccountFingerprint);
+      const newer = previousAccountMatches && previous.quotaUpdatedAt > quotaUpdatedAt;
       const selectedAt = newer ? previous.quotaUpdatedAt : quotaUpdatedAt;
       const selectedQuota = freshQuota(newer ? previous.quota : quota, selectedAt, now);
       const snapshot = {
         quota: selectedQuota, quotaUpdatedAt: selectedAt,
         activeCount: updatedAt > now ? previous.activeCount ?? activeCount : activeCount,
         lastBusy: Math.max(previous.lastBusy ?? 0, lastBusy),
-        resetUntil: Math.max(previous.resetUntil ?? 0, resetUntil)
+        resetUntil: Math.max(previousAccountMatches ? previous.resetUntil ?? 0 : 0, resetUntil),
+        ...(quotaAccountFingerprint ? { accountFingerprint: quotaAccountFingerprint } : {})
       };
       if (newer) {
         quota = lastAvailableQuota = selectedQuota;
@@ -741,7 +781,8 @@ watchFile(hookStatePath, { interval: 500, persistent: false }, () => {
 });
 refreshConversations();
 void refreshQuota();
+setInterval(checkQuotaAccount, 5 * 60_000).unref();
 setInterval(refreshQuota, quotaRefreshIntervalMs).unref();
 setInterval(refreshConversations, 5000).unref();
 void updates.check();
-setInterval(() => void updates.check(), quotaRefreshIntervalMs).unref();
+setInterval(() => void updates.check(), 15 * 60_000).unref();

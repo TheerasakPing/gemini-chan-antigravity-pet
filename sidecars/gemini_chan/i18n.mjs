@@ -1,4 +1,6 @@
-export const languages = { en: 'English', zh: '简体中文', 'zh-TW': '繁體中文', ja: '日本語' };
+import { thaiCopy, thaiActions } from './i18n-th.mjs';
+
+export const languages = { en: 'English', zh: '简体中文', 'zh-TW': '繁體中文', ja: '日本語', th: 'ไทย' };
 
 export function normalizeLanguage(value) {
   if (value === 'zh-CN') return 'zh';
@@ -235,12 +237,14 @@ function entryFor(entries, language) {
 }
 
 export function t(language, key, values = {}) {
-  return (entryFor(copy[key], language) ?? key)
+  const translated = language === 'th' ? (thaiCopy[key] ?? key) : (entryFor(copy[key], language) ?? key);
+  return translated
     .replace(/\{(\w+)\}/g, (match, name) => values[name] ?? match);
 }
 
 export function actionLabel(language, action) {
-  return entryFor(actionCopy[action?.id], language) ?? action?.label ?? 'Idle';
+  return language === 'th' ? (thaiActions[action?.id] ?? action?.label ?? 'Idle')
+    : entryFor(actionCopy[action?.id], language) ?? action?.label ?? 'Idle';
 }
 
 export function quotaName(language, name) {

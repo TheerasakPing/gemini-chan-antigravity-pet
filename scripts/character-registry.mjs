@@ -50,8 +50,8 @@ export const workVariants = Object.freeze({
     reading_scroll: 'reading', reading_notes: 'reading' }
 });
 
-function quotePaths(directory) {
-  return Object.freeze(Object.fromEntries(['en', 'zh', 'zh-TW', 'ja'].map(language => [
+function quotePaths(directory, languages = ['en', 'zh', 'zh-TW', 'ja']) {
+  return Object.freeze(Object.fromEntries(languages.map(language => [
     language, fileURLToPath(new URL(directory + 'quotes' + (language === 'en' ? '' : '-' + language) + '.json', import.meta.url))
   ])));
 }
@@ -61,7 +61,7 @@ const registry = Object.freeze({
     id: 'gemini', name: 'Gemini-chan', skinKey: 'skin', assetSubdir: '',
     framesDir: 'states', videosDir: 'videos',
     theme: Object.freeze({ primary: '#6798EE', accent: '#9687E8' }),
-    quotePaths: quotePaths('../sidecars/gemini_chan/'),
+    quotePaths: quotePaths('../sidecars/gemini_chan/', ['en', 'zh', 'zh-TW', 'ja', 'th']),
     media: null, actionFallback: Object.freeze({})
   }),
   claude: Object.freeze({

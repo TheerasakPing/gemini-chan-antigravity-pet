@@ -1,0 +1,108 @@
+name: Windows 11 compatibility
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, "port/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.12"
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+      - name: Run project tests
+        run: npm test
+      - name: Check JavaScript syntax
+        shell: pwsh
+        run: |
+          $files = @(
+            "scripts/context-engine.mjs",
+            "scripts/desktop-pet.mjs",
+            "scripts/hook-bridge.mjs",
+            "scripts/install.mjs",
+            "scripts/runtime-paths.mjs",
+            "scripts/start-desktop.mjs",
+            "desktop/main.mjs",
+            "desktop/renderer.js",
+            "desktop/action-playback.mjs",
+            "desktop/quota-fallback.mjs",
+            "sidecars/gemini_chan/main.mjs",
+            "sidecars/gemini_chan/app.js"
+          )
+          foreach ($file in $files) {
+            node --check $file
+            if ($LASTEXITCODE -ne 0) { throw "Syntax check failed: $file" }
+          }
+          $parseErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path (Get-Location) "scripts/windows-11-gui-smoke.ps1"),
+            [ref]$null,
+            [ref]$parseErrors
+          ) | Out-Null
+          if ($parseErrors.Count -gt 0) { throw ($parseErrors | Out-String) }
+      - name: Install Electron runtime
+        run: npm --prefix desktop ci
+      - name: Verify Electron binary
+        run: |
+          npx --prefix desktop electron --version
+          if ($LASTEXITCODE -ne 0) { throw "Electron binary failed to start" }
+      - name: Verify desktop CLI
+        shell: pwsh
+        run: |
+          node scripts/start-desktop.mjs --help
+          if ($LASTEXITCODE -ne 0) { throw "Desktop CLI help failed" }
+          $status = node scripts/start-desktop.mjs status --json | ConvertFrom-Json
+          if (-not $status.available) { throw "Desktop CLI cannot locate the installed Electron runtime" }
+          if ($status.running) { throw "Unexpected desktop process in CI" }
+      - name: Smoke test real Electron desktop lifecycle
+        shell: pwsh
+        run: |
+          $env:GEMINI_CHAN_DATA_DIR = Join-Path $env:RUNNER_TEMP "gemini-chan-desktop-smoke"
+          New-Item -ItemType Directory -Force -Path $env:GEMINI_CHAN_DATA_DIR | Out-Null
+
+          node scripts/start-desktop.mjs start
+          if ($LASTEXITCODE -ne 0) { throw "Electron desktop failed to start" }
+
+          Start-Sleep -Seconds 5
+          $status = node scripts/start-desktop.mjs status --json | ConvertFrom-Json
+          if (-not $status.running) { throw "Electron process exited before becoming ready" }
+
+          $pidFile = Join-Path $env:GEMINI_CHAN_DATA_DIR "desktop-pet.pid"
+          if (-not (Test-Path $pidFile)) { throw "Desktop did not publish its live-instance heartbeat" }
+          $instance = Get-Content $pidFile -Raw | ConvertFrom-Json
+          $process = Get-Process -Id $instance.pid -ErrorAction SilentlyContinue
+          if (-not $process) { throw "Published Electron process is not alive" }
+
+          $logFile = Join-Path $env:GEMINI_CHAN_DATA_DIR "desktop.log"
+          if (-not (Test-Path $logFile)) { throw "Desktop startup log was not created" }
+          $log = Get-Content $logFile -Raw
+          if ($log -notmatch "Desktop pet started") { throw "Desktop main process did not finish initialization" }
+          if ($log -match "Could not load desktop renderer|render-process-gone") {
+            throw "Electron renderer failed during startup; inspect desktop.log"
+          }
+
+          node scripts/start-desktop.mjs stop
+          if ($LASTEXITCODE -ne 0) { throw "Desktop CLI failed to stop Electron" }
+          Start-Sleep -Seconds 2
+          $stopped = node scripts/start-desktop.mjs status --json | ConvertFrom-Json
+          if ($stopped.running) { throw "Electron process remained active after stop" }
+      - name: Verify installer options
+        run: node scripts/install.mjs --help

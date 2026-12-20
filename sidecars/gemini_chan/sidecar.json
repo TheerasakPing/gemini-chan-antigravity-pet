@@ -1,9 +1,12 @@
 {
   "command": "node",
-  "args": ["--disable-warning=ExperimentalWarning", "main.mjs"],
+  "args": [
+    "--disable-warning=ExperimentalWarning",
+    "main.mjs"
+  ],
   "restart_policy": "always",
   "display_name": "Gemini-chan",
-  "description": "Gemini-chan and Claude-chan for Antigravity. Switch companions with your model, track context and quotas, and see estimated API costs and cache savings in the sidebar. Optional floating desktop pet and rings. English / 简体中文 / 繁體中文 / 日本語.",
+  "description": "Gemini-chan and Claude-chan for Antigravity. Switch companions with your model, track context and quotas, and see estimated API costs and cache savings in the sidebar. Optional floating desktop pet and rings. English / ???? / ???? / ??? / ไทย.",
   "has_web_ui": true,
   "agent_permissions": {
     "allows_user_interactions": false

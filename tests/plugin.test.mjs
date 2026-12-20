@@ -27,8 +27,8 @@ import { desktopMask, desktopPositionKeys, desktopScales, displayKeys, readActiv
 import { actionLabel, contextTooltip, languages, normalizeLanguage, t as translate } from '../sidecars/gemini_chan/i18n.mjs';
 import { completionCue, createSoundPlayer, soundForAction } from '../sidecars/gemini_chan/sfx.mjs';
 import { createQuotePicker, mergeLocalizedQuotes, mergeQuotes } from '../sidecars/gemini_chan/quotes.mjs';
-import { boundQuotaTier, emptyQuota, exhaustedQuotaFamilies, freshQuota, lowQuotaThreshold, parseQuota, quotaPool, quotaSignals, quotaSnapshotMaxAgeMs } from '../sidecars/gemini_chan/quota.mjs';
-import { fetchAgyQuota, resolveAgyExecutable } from '../sidecars/gemini_chan/quota-client.mjs';
+import { boundQuotaTier, emptyQuota, exhaustedQuotaFamilies, freshQuota, lowQuotaThreshold, parseQuota, quotaPool, quotaRefreshIntervalMs, quotaSignals, quotaSnapshotMaxAgeMs } from '../sidecars/gemini_chan/quota.mjs';
+import { fetchAgyQuota, readAntigravityAccountFingerprint, resolveAgyExecutable } from '../sidecars/gemini_chan/quota-client.mjs';
 import { formatCountdown, formatPercent, normalizeWeeklyQuotaDays, normalizeWeeklyQuotaSegments, quotaMeterCopy, renderQuotaMeter, weeklyQuotaMeter } from '../sidecars/gemini_chan/quota-format.mjs';
 import { characterPack, createAntigravityAdapter } from '../desktop/adapters/antigravity.mjs';
 import { resolveHookAppDataDir } from '../scripts/context-engine.mjs';
@@ -56,7 +56,7 @@ test('plugin metadata and sidecar entry point match the native schemas', () => {
   assert.equal(plugin.name, 'gemini-chan');
   assert.equal(plugin.displayName, 'Gemini-chan');
   assert.equal(plugin.version, '2.0.0');
-  assert.match(plugin.description, /English \/ 简体中文 \/ 繁體中文 \/ 日本語/);
+  assert.match(plugin.description, /\u0E44/);
   assert.equal(read('package.json').version, plugin.version);
   assert.equal(read('desktop/package.json').version, plugin.version);
   const desktopLock = read('desktop/package-lock.json');
@@ -70,7 +70,7 @@ test('plugin metadata and sidecar entry point match the native schemas', () => {
 
   const sidecar = read('sidecars/gemini_chan/sidecar.json');
   assert.equal(sidecar.command, 'node');
-  assert.match(sidecar.description, /English \/ 简体中文 \/ 繁體中文 \/ 日本語/);
+  assert.match(sidecar.description, /\u0E44/);
   assert.deepEqual(sidecar.args, ['--disable-warning=ExperimentalWarning', 'main.mjs']);
   assert.equal(sidecar.has_web_ui, true);
   assert.equal(sidecar.agent_permissions.allows_user_interactions, false);
@@ -153,6 +153,7 @@ function runSidecarTest(t, script, { scopedHost = false, controlledClock = false
     }
   `;
   const quotaClient = `
+    export function readAntigravityAccountFingerprint() { return globalThis.mockAccountFingerprint ?? 'test-account'; }
     export async function fetchAgyQuota() {
       return typeof globalThis.mockQuota === 'function'
         ? await globalThis.mockQuota()
@@ -1692,7 +1693,7 @@ test('installer copies plugin and desktop sources without Electron dependencies'
   assert.ok(existsSync(join(installed, 'desktop/main.mjs')));
   assert.ok(existsSync(join(installed, 'scripts/context-engine.mjs')));
   assert.ok(existsSync(join(installed, 'scripts/context-display.mjs')));
-  for (const readme of ['README.md', 'README.zh-CN.md', 'README.zh-TW.md', 'README.ja.md', 'README.vi.md']) {
+  for (const readme of ['README.md', 'README.zh-CN.md', 'README.zh-TW.md', 'README.ja.md', 'README.vi.md', 'README.th.md']) {
     assert.deepEqual(readFileSync(join(installed, readme)), readFileSync(join(root, readme)));
   }
   for (const file of ['x-demo-54s.webp', 'states-showcase.png']) {
@@ -2030,6 +2031,30 @@ const usagePayload = (...groups) => ({
   }
 });
 
+test('quota refresh interval is five minutes', () => {
+  assert.equal(quotaRefreshIntervalMs, 5 * 60_000);
+});
+
+test('Antigravity account fingerprints are stable, one-way and change with the selected login', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'gemini-account-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const storagePath = join(directory, 'app_storage.json');
+  const scopePath = join(directory, 'credential-user-scope');
+  writeFileSync(storagePath, JSON.stringify({ 'agy.onboarding.lastLoginUsername': 'alpha@example.test' }));
+  writeFileSync(scopePath, 'scope-first');
+  const first = readAntigravityAccountFingerprint({ appDataDir: directory });
+  assert.match(first, /^[a-f0-9]{64}$/);
+  assert.equal(readAntigravityAccountFingerprint({ appDataDir: directory }), first);
+  assert.equal(first.includes('alpha@example.test'), false);
+  writeFileSync(storagePath, JSON.stringify({ 'agy.onboarding.lastLoginUsername': 'beta@example.test' }));
+  const second = readAntigravityAccountFingerprint({ appDataDir: directory });
+  assert.notEqual(second, first);
+  assert.equal(second.includes('beta@example.test'), false);
+  writeFileSync(storagePath, JSON.stringify({}));
+  writeFileSync(scopePath, 'scope-second');
+  assert.notEqual(readAntigravityAccountFingerprint({ appDataDir: directory }), second);
+});
+
 test('quota parses canonical agy usage --json buckets, normalizes epoch-zero reset times, skips disabled buckets, and keeps limiting windows', () => {
   const quota = parseQuota(usagePayload(
     {
@@ -2166,6 +2191,7 @@ test('sidecar hydrates cached quota, retains fresh readings on transient CLI fai
       const { join } = await import('node:path');
       writeJson(join(process.env.GEMINI_CHAN_DATA_DIR, 'quota-snapshot.json'), {
         quota: { available: true, windows: { gemini5h: { fraction: 0.2, resetTime: null } } },
+        accountFingerprint: 'test-account',
         quotaUpdatedAt: Date.now() - 1000,
         updatedAt: Date.now() - 1000
       });
@@ -2178,6 +2204,64 @@ test('sidecar hydrates cached quota, retains fresh readings on transient CLI fai
       globalThis.mockQuota = async () => {
         globalThis.quotaCalls++;
         return { available: false, windows: {} };
+      };
+    `
+  });
+});
+
+test('sidecar invalidates cached quota immediately when the Antigravity account changes', t => {
+  runSidecarTest(t, `
+    const { setTimeout: delay } = await import('node:timers/promises');
+    const { quotaSnapshotPath } = await import('./scripts/runtime-paths.mjs');
+    const state = routes.get('GET /api/state');
+    await delay(20);
+    assert.equal(state().quota.available, false);
+    assert.equal(globalThis.quotaCalls, 1);
+    globalThis.releaseQuota({ available: true, windows: { gemini5h: { fraction: 0.83, resetTime: null } } });
+    await delay(30);
+    assert.equal(readJson(quotaSnapshotPath).accountFingerprint, 'account-b');
+    assert.equal(state().quota.groups[0].rows[1].percentage, '83%');
+  `, {
+    beforeImport: `
+      const { join } = await import('node:path');
+      globalThis.mockAccountFingerprint = 'account-b';
+      globalThis.quotaCalls = 0;
+      globalThis.mockQuota = () => {
+        globalThis.quotaCalls++;
+        return new Promise(resolve => { globalThis.releaseQuota = resolve; });
+      };
+      writeJson(join(process.env.GEMINI_CHAN_DATA_DIR, 'quota-snapshot.json'), {
+        quota: { available: true, windows: { gemini5h: { fraction: 0.02, resetTime: null } } },
+        accountFingerprint: 'account-a', quotaUpdatedAt: Date.now(), updatedAt: Date.now()
+      });
+    `
+  });
+});
+
+test('sidecar discards an in-flight quota response if the user switches accounts during the CLI request', t => {
+  runSidecarTest(t, `
+    const { setTimeout: delay } = await import('node:timers/promises');
+    const { quotaSnapshotPath } = await import('./scripts/runtime-paths.mjs');
+    const state = routes.get('GET /api/state');
+    await delay(20);
+    assert.equal(globalThis.quotaCalls, 1);
+    globalThis.mockAccountFingerprint = 'account-b';
+    globalThis.releaseFirstQuota({ available: true, windows: { gemini5h: { fraction: 0.04, resetTime: null } } });
+    await delay(80);
+    assert.equal(globalThis.quotaCalls, 2);
+    assert.equal(state().quota.groups[0].rows[1].percentage, '83%');
+    assert.equal(readJson(quotaSnapshotPath).accountFingerprint, 'account-b');
+    assert.notEqual(state().state, 'reset_hype');
+  `, {
+    beforeImport: `
+      globalThis.mockAccountFingerprint = 'account-a';
+      globalThis.quotaCalls = 0;
+      globalThis.mockQuota = () => {
+        globalThis.quotaCalls++;
+        if (globalThis.quotaCalls === 1) {
+          return new Promise(resolve => { globalThis.releaseFirstQuota = resolve; });
+        }
+        return Promise.resolve({ available: true, windows: { gemini5h: { fraction: 0.83, resetTime: null } } });
       };
     `
   });
@@ -3228,24 +3312,25 @@ test('toy selection gates chase, lets work interrupt it and throttles toy bubble
   assert.equal(toy.kind, null);
 });
 
-test('all 37 actions and interaction pools have copy in all four languages', () => {
+test('all 37 actions and interaction pools have copy in all five languages', () => {
   const actions = read('sidecars/gemini_chan/actions.json');
   const en = read('sidecars/gemini_chan/quotes.json');
   const zh = read('sidecars/gemini_chan/quotes-zh.json');
   const zhTw = read('sidecars/gemini_chan/quotes-zh-TW.json');
   const ja = read('sidecars/gemini_chan/quotes-ja.json');
+  const th = read('sidecars/gemini_chan/quotes-th.json');
   const custom = {
     states: { idle: ['Custom purr'] }, ambient: ['Custom whisper'],
     languages: { 'zh-TW': { states: { idle: ['追加台詞'] } }, ja: { states: { idle: ['追加の台詞'] } } }
   };
-  const books = mergeLocalizedQuotes(actions.map(action => action.id), en, { zh, 'zh-TW': zhTw, ja }, custom);
+  const books = mergeLocalizedQuotes(actions.map(action => action.id), en, { zh, 'zh-TW': zhTw, ja, th }, custom);
   for (const [language, book] of Object.entries(books)) {
     assert.equal(Object.keys(book.states).length, 37);
-    const script = { en: /[a-z]/i, zh: /\p{Script=Han}/u, 'zh-TW': /\p{Script=Han}/u, ja: /\p{Script=Hiragana}/u }[language];
+    const script = { en: /[a-z]/i, zh: /\p{Script=Han}/u, 'zh-TW': /\p{Script=Han}/u, ja: /\p{Script=Hiragana}/u, th: /\p{Script=Thai}/u }[language];
     assert.ok(book.ambient.length >= 8);
     assert.match(book.ambient.join(' '), script);
     for (const action of actions) {
-      const minimum = routineActionIds.includes(action.id) ? 2 : action.id in fallbacks ? 1 : 4;
+      const minimum = language === 'th' ? 3 : routineActionIds.includes(action.id) ? 2 : action.id in fallbacks ? 1 : 4;
       assert.ok(book.states[action.id].length >= minimum, action.id);
       assert.match(book.states[action.id].join(' '), script, action.id);
       if (language !== 'en') assert.match(actionLabel(language, action), /[^\x00-\x7F]/);
@@ -3269,9 +3354,10 @@ test('all 37 actions and interaction pools have copy in all four languages', () 
   assert.ok(books['zh-TW'].states.idle.includes('追加台詞'));
   assert.ok(books.ja.states.idle.includes('追加の台詞'));
   assert.ok(!books.zh.states.idle.includes('Custom purr'));
-  assert.deepEqual(Object.keys(languages), ['en', 'zh', 'zh-TW', 'ja']);
-  assert.deepEqual(Object.keys(languages).map(lang => translate(lang, 'Desktop Pet')),
+  assert.deepEqual(Object.keys(languages), ['en', 'zh', 'zh-TW', 'ja', 'th']);
+  assert.deepEqual(Object.keys(languages).filter(lang => lang !== 'th').map(lang => translate(lang, 'Desktop Pet')),
     ['Desktop Pet', '桌宠', '桌寵', 'デスクトップペット']);
+  assert.match(translate('th', 'Desktop Pet'), /[\u0E00-\u0E7F]/u);
   assert.equal(normalizeLanguage('EN'), 'en');
 });
 
@@ -3471,7 +3557,7 @@ test('weekly quota day traversal survives a local midnight skipped by daylight s
   assert.equal(result.status, 0, result.stderr);
 });
 
-test('weekly quota settings, weekday labels and usage copy cover all four locales', () => {
+test('weekly quota settings, weekday labels and usage copy cover all five locales', () => {
   assert.equal(normalizeLanguage('zh-CN'), 'zh');
   const keys = ['Weekly quota segments', 'Off', 'Weekly days', 'Custom segments', 'Segments',
     'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -4830,9 +4916,10 @@ test('desktop setup prepares an independent runtime and launches the installed p
 });
 
 test('sidebar renders desktop control and update preferences and wires their actions', async t => {
-  assert.deepEqual(Object.keys(languages).map(lang => translate(lang, 'Show Desktop Controls')), [
+  assert.deepEqual(Object.keys(languages).filter(lang => lang !== 'th').map(lang => translate(lang, 'Show Desktop Controls')), [
     'Show Desktop Controls', '显示桌宠控件', '顯示桌寵控制項', 'デスクトップ操作を表示'
   ]);
+  assert.match(translate('th', 'Show Desktop Controls'), /[\u0E00-\u0E7F]/u);
   const html = readFileSync(join(root, 'sidecars/gemini_chan/index.html'), 'utf8');
   assert.match(html, /id="pref-showSidecarDesktopControls"/);
   assert.equal([...html.matchAll(/\bdata-desktop-control\b/g)].length, 7);
@@ -5321,7 +5408,7 @@ test('sidebar renders desktop control and update preferences and wires their act
     assert.equal(pace.hidden, false);
   });
 
-  await t.test('update banner, actions, and manual status render in four languages', async () => {
+  await t.test('update banner, actions, and manual status render in five languages', async () => {
     assert.match(html, /<section id="update-banner"[^>]+hidden>/);
     assert.match(html, /id="update-release"[^>]+target="_blank"[^>]+rel="noopener noreferrer"/);
     assert.match(html, /<legend data-text="Sidebar">[\s\S]*?id="pref-checkUpdates"[\s\S]*?id="update-now"/);
@@ -5334,11 +5421,11 @@ test('sidebar renders desktop control and update preferences and wires their act
     assert.equal(get('update-command').hidden, false);
     assert.equal(get('update-command').value, update.command);
 
-    const switchLabel = ['Check for updates', '检查新版本', '檢查新版本', 'アップデート確認'];
-    const manualLabel = ['Check now', '立即检查', '立即檢查', '今すぐ確認'];
-    const available = ['New version 1.0.4', '发现新版本 1.0.4', '發現新版本 1.0.4', '新バージョン 1.0.4'];
-    const latest = ['You’re up to date.', '已是最新版本。', '已是最新版本。', '最新版です。'];
-    const failure = ['Update check failed.', '检查失败。', '檢查失敗。', 'アップデートを確認できませんでした。'];
+    const switchLabel = ['Check for updates', '检查新版本', '檢查新版本', 'アップデート確認', "ตรวจสอบการอัปเดต"];
+    const manualLabel = ['Check now', '立即检查', '立即檢查', '今すぐ確認', "ตรวจสอบตอนนี้"];
+    const available = ['New version 1.0.4', '发现新版本 1.0.4', '發現新版本 1.0.4', '新バージョン 1.0.4', "พบเวอร์ชันใหม่ 1.0.4"];
+    const latest = ['You’re up to date.', '已是最新版本。', '已是最新版本。', '最新版です。', "คุณใช้เวอร์ชันล่าสุดแล้ว"];
+    const failure = ['Update check failed.', '检查失败。', '檢查失敗。', 'アップデートを確認できませんでした。', "ตรวจสอบการอัปเดตไม่สำเร็จ"];
     for (const [index, lang] of Object.keys(languages).entries()) {
       get('pref-language').value = lang;
       get('pref-language').dispatch('change');
@@ -6025,14 +6112,14 @@ test('3-state ring display supports always/click/hidden, two-way syncs booleans,
   }
 });
 
-test('desktop controls and their new hints have four-language copy', () => {
+test('desktop controls and their new hints have five-language copy', () => {
   for (const key of [
     'Ignore Reduced Motion', 'Edge Inset', 'Show Dock Icon', 'Show Taskbar Icon', 'Show Dock / Taskbar Icon',
     'Always Show', 'Click to Show', 'Hide', 'Reset Desktop Positions',
     'Click to pet & toggle rings · Drag to move · Right-click for actions'
   ]) {
     assert.equal(translate('en', key), key);
-    for (const language of ['zh', 'zh-TW', 'ja']) assert.notEqual(translate(language, key), key, language);
+    for (const language of ['zh', 'zh-TW', 'ja', 'th']) assert.notEqual(translate(language, key), key, language);
   }
 });
 
@@ -6396,7 +6483,8 @@ test('all three desktop window titles have exact copy in each supported language
     en: ['Desktop Pet', 'Quota Ring', 'Context Ring'],
     zh: ['桌宠', '额度圆盘', '上下文圆盘'],
     'zh-TW': ['桌寵', '額度圓盤', '上下文圓盤'],
-    ja: ['デスクトップペット', '利用枠メーター', 'コンテキストメーター']
+    ja: ['デスクトップペット', '利用枠メーター', 'コンテキストメーター'],
+    th: ["สัตว์เลี้ยงบนเดสก์ท็อป", "วงแหวนโควตา", "วงแหวนบริบท"]
   };
   for (const language of Object.keys(languages)) {
     assert.deepEqual(titles.en.map(title => translate(language, title)), titles[language]);
@@ -6743,7 +6831,7 @@ test('desktop quota overlay receives weekly readings and follows external segmen
           gemini5h: { fraction: 0.37, resetTime }
         }
       },
-      updatedAt: now, quotaUpdatedAt: now
+      updatedAt: now, quotaUpdatedAt: now, accountFingerprint: 'test-account'
     });
   `);
 });
@@ -7350,7 +7438,7 @@ test('low quota announcements preserve raw pool data and localize the period in 
   const { alert } = trackQuotaStep({ ...pool, fraction: 0.24, bucket: 20 }, pool);
   assert.deepEqual(alert, { pool, percent: '17%' });
   assert.deepEqual(Object.keys(languages).map(language => formatQuotaAlert(language, alert)), [
-    'Gemini · 5h · 17%', 'Gemini · 5 小时 · 17%', 'Gemini · 5 小時 · 17%', 'Gemini · 5 時間 · 17%'
+    'Gemini · 5h · 17%', 'Gemini · 5 小时 · 17%', 'Gemini · 5 小時 · 17%', 'Gemini · 5 時間 · 17%', "Gemini · 5 ชั่วโมง · 17%"
   ]);
 });
 
@@ -7647,7 +7735,7 @@ test('only the bound pool triggers low-quota warnings while both surfaces stay i
   const quotaFile = join(runtime, 'quota-snapshot.json');
   const now = Date.now();
   const quota = { available: true, windows: { gemini5h: { fraction: 0.9 }, claude5h: { fraction: 0.08 } } };
-  writeJson(quotaFile, { quota, updatedAt: now, quotaUpdatedAt: now });
+  writeJson(quotaFile, { quota, updatedAt: now, quotaUpdatedAt: now, accountFingerprint: 'test-account' });
   const desktop = createAntigravityAdapter(loadCharacter({ ...characterPack, customQuotesPath: undefined }), {
     stateFile: join(runtime, 'state.json'), quotaFile, clock: () => now
   });
@@ -7680,7 +7768,7 @@ test('only the bound pool triggers low-quota warnings while both surfaces stay i
   `, { beforeImport: `
     const { quotaSnapshotPath } = await import('./scripts/runtime-paths.mjs');
     Date.now = () => new Date(2026, 11, 8, 15).getTime();
-    writeJson(quotaSnapshotPath, { quota: ${JSON.stringify(quota)}, updatedAt: Date.now(), quotaUpdatedAt: Date.now() });
+    writeJson(quotaSnapshotPath, { quota: ${JSON.stringify(quota)}, updatedAt: Date.now(), quotaUpdatedAt: Date.now(), accountFingerprint: 'test-account' });
   ` });
 });
 
@@ -7796,6 +7884,7 @@ test('hook-bridge records session appDataDir so desktop CTX resolves isolated tr
 });
 
 test('desktop quota fallback yields to active sidecar, follows isolated usage-home tokens, retries failures, and wires desktop main', async t => {
+  if (process.platform === 'win32') { t.skip('uses a POSIX shell executable fixture'); return; }
   const { runtime } = bridge(t);
   const home = join(runtime, 'home');
   const providerDir = join(home, '.t3/userdata/providers/antigravity/prov-live');

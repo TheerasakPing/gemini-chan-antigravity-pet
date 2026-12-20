@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { accessSync, constants, statSync } from 'node:fs';
+import { accessSync, constants, readFileSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 import { emptyQuota, parseQuota } from './quota.mjs';
@@ -43,6 +44,33 @@ function execFileWithDeadline(command, args, { timeout, signal, ...options }) {
     const timer = setTimeout(() => terminate(timeoutError), timeout);
     signal?.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+/**
+ * Returns a one-way fingerprint of the account selected in the Antigravity host.
+ * Raw account identifiers and credential scopes are never persisted.
+ */
+export function readAntigravityAccountFingerprint({
+  env = process.env, home = homedir(), platform = process.platform, appDataDir
+} = {}) {
+  const path = platform === 'win32' ? win32 : posix;
+  const directory = appDataDir ?? (platform === 'darwin'
+    ? path.join(home, 'Library', 'Application Support', 'Antigravity')
+    : platform === 'win32'
+      ? path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Antigravity')
+      : path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'Antigravity'));
+  let username = '';
+  let credentialScope = '';
+  try {
+    const storage = JSON.parse(readFileSync(path.join(directory, 'app_storage.json'), 'utf8'));
+    if (typeof storage?.['agy.onboarding.lastLoginUsername'] === 'string') {
+      username = storage['agy.onboarding.lastLoginUsername'].trim().toLowerCase();
+    }
+  } catch {}
+  try { credentialScope = readFileSync(path.join(directory, 'credential-user-scope'), 'utf8').trim(); }
+  catch {}
+  if (!username && !credentialScope) return '';
+  return createHash('sha256').update(username + String.fromCharCode(0) + credentialScope).digest('hex');
 }
 
 const childEnvKeys = new Set([

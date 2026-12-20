@@ -3,13 +3,13 @@
   "name": "gemini-chan",
   "displayName": "Gemini-chan",
   "version": "2.0.0",
-  "description": "Gemini-chan and Claude-chan for Antigravity. Switch companions with your model, track context and quotas, and see estimated API costs and cache savings in the sidebar. Optional floating desktop pet and rings. English / 简体中文 / 繁體中文 / 日本語.",
+  "description": "Gemini-chan and Claude-chan for Antigravity. Switch companions with your model, track context and quotas, and see estimated API costs and cache savings in the sidebar. Optional floating desktop pet and rings. English / ???? / ???? / ??? / ไทย.",
   "logo": "assets/logo.png",
   "author": {
     "name": "OrangeOrcaDraws",
     "url": "https://x.com/OrangeOrcaDraws"
   },
-  "repository": "https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet",
+  "repository": "https://github.com/TheerasakPing/gemini-chan-antigravity-pet",
   "suggestedPrompts": [
     "How do I open the Gemini-chan sidebar and floating desktop pet?",
     "How do I switch between Gemini-chan and Claude-chan or follow the current model?",
