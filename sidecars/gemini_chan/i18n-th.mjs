@@ -1,4 +1,9 @@
 export const thaiCopy = {
+  'Native': 'ดั้งเดิม', 'Aurora': 'แสงออโรรา', 'Sakura': 'ซากุระ',
+  'Automatic': 'อัตโนมัติ', 'Character': 'ตัวละคร',
+  'Starlight Pajamas': 'ชุดนอนแสงดาว',
+  'Converted from USD at {rate} THB/USD · {date}': 'แปลงจาก USD ด้วยอัตรา {rate} บาทต่อดอลลาร์ · {date}',
+  'THB conversion rate unavailable': 'ไม่สามารถดึงอัตราแลกเปลี่ยนเงินบาทได้',
   'Hide the desktop overlay temporarily': 'ซ่อนหน้าต่างลอยชั่วคราว',
   'Show the desktop overlay': 'แสดงหน้าต่างลอย',
   'Show the desktop pet': 'แสดงสัตว์เลี้ยงบนเดสก์ท็อป',
