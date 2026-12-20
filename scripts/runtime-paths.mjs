@@ -587,13 +587,21 @@ export function writeContextSnapshot({ context, appDataDir, activity }, path = c
 
 let writeSequence = 0;
 
-export function readRegularText(path) {
+function sameFileIdentity(left, right, platform = process.platform) {
+  if (left.dev === right.dev && left.ino === right.ino) return true;
+  if (platform !== 'win32') return false;
+  const sameTime = (a, b) => a === b || !a || !b || Math.abs(a - b) < 1;
+  return left.size === right.size && sameTime(left.mtimeMs, right.mtimeMs) &&
+    sameTime(left.ctimeMs, right.ctimeMs) && sameTime(left.birthtimeMs, right.birthtimeMs);
+}
+
+export function readRegularText(path, platform = process.platform) {
   const entry = lstatSync(path);
   if (!entry.isFile()) throw new Error('Expected a regular file');
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const opened = fstatSync(fd);
-    if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino) {
+    if (!opened.isFile() || !sameFileIdentity(opened, entry, platform)) {
       throw new Error('File changed while opening');
     }
     return readFileSync(fd, 'utf8');

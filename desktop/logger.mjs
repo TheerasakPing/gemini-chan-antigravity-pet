@@ -5,9 +5,15 @@ import { inspect } from 'node:util';
 const maxBytes = 512 * 1024;
 const statOptions = { bigint: true, throwIfNoEntry: false };
 
-function sameFile(opened, entry) {
-  return opened.isFile() && entry?.isFile() && opened.nlink === 1n && entry.nlink === 1n &&
-    opened.dev === entry.dev && opened.ino === entry.ino;
+function sameFile(opened, entry, platform) {
+  if (!opened.isFile() || !entry?.isFile()) return false;
+  const singleLink = stat => stat.nlink === 1n || (platform === 'win32' && stat.nlink === 0n);
+  if (!singleLink(opened) || !singleLink(entry)) return false;
+  if (opened.dev === entry.dev && opened.ino === entry.ino) return true;
+  if (platform !== 'win32') return false;
+  const sameTime = (a, b) => a === b || !a || !b || Math.abs(Number(a - b)) < 1;
+  return opened.size === entry.size && sameTime(opened.mtimeMs, entry.mtimeMs) &&
+    sameTime(opened.ctimeMs, entry.ctimeMs) && sameTime(opened.birthtimeMs, entry.birthtimeMs);
 }
 
 export function createLogger(path, platform = process.platform) {
@@ -25,7 +31,7 @@ export function createLogger(path, platform = process.platform) {
       fd = openSync(path, flags, 0o600);
       const opened = fstatSync(fd, statOptions);
       const current = lstatSync(path, statOptions);
-      if (!sameFile(opened, current) || (entry && !sameFile(opened, entry))) return;
+      if (!sameFile(opened, current, platform) || (entry && !sameFile(opened, entry, platform))) return;
       if (opened.size > BigInt(maxBytes - line.length)) {
         if (platform === 'win32') {
           // Use a fresh, non-append handle at offset zero. Keep the original
@@ -34,7 +40,7 @@ export function createLogger(path, platform = process.platform) {
         }
         const handle = rotationFd ?? fd;
         const verified = fstatSync(handle, statOptions);
-        if (!sameFile(opened, verified) || !sameFile(verified, lstatSync(path, statOptions))) return;
+        if (!sameFile(opened, verified, platform) || !sameFile(verified, lstatSync(path, statOptions), platform)) return;
         ftruncateSync(handle, 0);
       }
       writeFileSync(rotationFd ?? fd, line);

@@ -43,10 +43,8 @@ export function sameFile(left, right, platform = process.platform) {
   // lstat and fstat. Compare size and timestamps instead; lstat still rejects
   // symlinks and hard links before and after the handle is opened.
   const sameTime = (a, b) => a === b || !a || !b || Math.abs(a - b) < 1;
-  const sameOptional = (a, b) => a === b || !a || !b;
   return left.size === right.size && sameTime(left.mtimeMs, right.mtimeMs) &&
-    sameTime(left.ctimeMs, right.ctimeMs) && sameTime(left.birthtimeMs, right.birthtimeMs) &&
-    sameOptional(left.nlink, right.nlink) && sameOptional(left.mode, right.mode);
+    sameTime(left.ctimeMs, right.ctimeMs) && sameTime(left.birthtimeMs, right.birthtimeMs);
 }
 
 function readSkinFile(path, limit, expected) {
@@ -121,6 +119,7 @@ function scanSkinPackDirectory(directory, packs, log) {
         files.set(entry.name, {
           path: file, dev: stat.dev, ino: stat.ino, size: stat.size,
           mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs, birthtimeNs: stat.birthtimeNs,
+          mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, birthtimeMs: stat.birthtimeMs,
           nlink: stat.nlink, mode: stat.mode
         });
       }
