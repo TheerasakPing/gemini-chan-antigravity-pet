@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { discoverSkinPacks, readSkinMedia, resolveActiveSkinId, resolveCharacterAssets } from '../scripts/asset-resolver.mjs';
+import { discoverSkinPacks, readSkinMedia, resolveActiveSkinId, resolveCharacterAssets, sameFile } from '../scripts/asset-resolver.mjs';
 import { readUnifiedConfig, setUnifiedConfig } from '../scripts/runtime-paths.mjs';
 
 function fixture(t) {
@@ -27,6 +27,17 @@ function fixture(t) {
   const discover = () => discoverSkinPacks(skins, message => warnings.push(message));
   return { root, skins, framesDir, videosDir, pack, discover, warnings };
 }
+
+test('Windows file identity fallback tolerates unstable file indexes but rejects changed metadata', () => {
+  const original = {
+    dev: 1n, ino: 10n, size: 100n, mtimeNs: 200n, ctimeNs: 300n,
+    birthtimeNs: 400n, nlink: 1n, mode: 0o100644n
+  };
+  const reopened = { ...original, ino: 11n };
+  assert.equal(sameFile(original, reopened, 'win32'), true);
+  assert.equal(sameFile(original, { ...reopened, mtimeNs: 201n }, 'win32'), false);
+  assert.equal(sameFile(original, reopened, 'linux'), false);
+});
 
 test('both surfaces allowlist only media referenced by known actions across all skins', t => {
   const { framesDir, videosDir, pack, discover } = fixture(t);

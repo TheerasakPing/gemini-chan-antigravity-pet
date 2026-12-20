@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, win32 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { characterIds, isCharacterId } from './character-selection.mjs';
 import { characterAssetRoot, compileActions, getCharacter, workVariants } from './character-registry.mjs';
@@ -22,16 +22,30 @@ function matches(value, pattern) {
   return typeof value === 'string' && pattern.exec(value)?.[0] === value;
 }
 
+function samePath(left, right) {
+  return process.platform === 'win32'
+    ? win32.normalize(left).toLowerCase() === win32.normalize(right).toLowerCase()
+    : left === right;
+}
+
 function skinFile(path, limit) {
   const stat = lstatSync(path, { bigint: true });
-  if (!stat.isFile() || stat.nlink !== 1n || stat.size > limit || realpathSync(path) !== path) {
+  if (!stat.isFile() || stat.nlink !== 1n || stat.size > limit || !samePath(realpathSync(path), path)) {
     throw new Error('Invalid skin file: ' + basename(path));
   }
   return stat;
 }
 
-function sameFile(left, right) {
-  return left.dev === right.dev && left.ino === right.ino;
+export function sameFile(left, right, platform = process.platform) {
+  if (left.dev === right.dev && left.ino === right.ino) return true;
+  if (platform !== 'win32') return false;
+  // Node 22 on Windows can report different file-index values for lstat and
+  // fstat on the same handle. Fall back to stable metadata while still
+  // requiring a regular, single-link file and unchanged timestamps/size.
+  return left.dev === right.dev && left.size === right.size &&
+    left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs &&
+    left.birthtimeNs === right.birthtimeNs && left.nlink === right.nlink &&
+    left.mode === right.mode;
 }
 
 function readSkinFile(path, limit, expected) {
@@ -61,8 +75,8 @@ function readSkinFile(path, limit, expected) {
   }
 }
 
-export function readSkinMedia({ path, dev, ino }) {
-  return readSkinFile(path, mediaLimit, { dev, ino });
+export function readSkinMedia(asset) {
+  return readSkinFile(asset.path, mediaLimit, asset);
 }
 
 function dateKey(value) {
@@ -102,8 +116,12 @@ function scanSkinPackDirectory(directory, packs, log) {
         if (entry.isDirectory() || entry.isSymbolicLink()) throw new Error('Skin packs must contain only flat files');
         if (!matches(entry.name, skinFilePattern)) continue;
         const file = join(directory, entry.name);
-        const { dev, ino } = skinFile(file, mediaLimit);
-        files.set(entry.name, { path: file, dev, ino });
+        const stat = skinFile(file, mediaLimit);
+        files.set(entry.name, {
+          path: file, dev: stat.dev, ino: stat.ino, size: stat.size,
+          mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs, birthtimeNs: stat.birthtimeNs,
+          nlink: stat.nlink, mode: stat.mode
+        });
       }
 
       // A pack declares visual overrides only. Playback metadata stays in the built-in catalog.
