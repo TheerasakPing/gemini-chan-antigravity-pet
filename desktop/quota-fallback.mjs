@@ -6,12 +6,12 @@ import {
   readActiveConversation, readJson, withFileLock, writeJson
 } from '../scripts/runtime-paths.mjs';
 import { emptyQuota, freshQuota, quotaRefreshIntervalMs, quotaSignals } from '../sidecars/gemini_chan/quota.mjs';
-import { fetchAgyQuota, readAntigravityAccountFingerprint } from '../sidecars/gemini_chan/quota-client.mjs';
+import { fetchAgyQuota } from '../sidecars/gemini_chan/quota-client.mjs';
 
 const resetMs = 8000;
 
-export function hasActiveSidecarQuota(stored, now = Date.now(), sidecarFreshMs = 20_000, accountFingerprint) {
-  return Boolean(stored && (accountFingerprint === undefined || stored.accountFingerprint === accountFingerprint) && stored.source !== 'desktop' &&
+export function hasActiveSidecarQuota(stored, now = Date.now(), sidecarFreshMs = 20_000) {
+  return Boolean(stored && stored.source !== 'desktop' &&
     Number.isFinite(stored.updatedAt) && now >= stored.updatedAt && now - stored.updatedAt < sidecarFreshMs);
 }
 
@@ -79,16 +79,13 @@ export function createDesktopQuotaPoller({
   activeConversationFile = join(dirname(stateFile), 'active-conversation.json'),
   fetchQuota = fetchAgyQuota, home = homedir(), env = process.env, discoverUsageHomes,
   clock = Date.now, sidecarFreshMs = 20_000, refreshIntervalMs = quotaRefreshIntervalMs,
-  retryIntervalMs = 60_000, watchIntervalMs = 500,
-  readAccountFingerprint = readAntigravityAccountFingerprint
+  retryIntervalMs = 60_000, watchIntervalMs = 500
 } = {}) {
   let quota = emptyQuota, lastAvailableQuota = emptyQuota, quotaUpdatedAt = 0, lastBusy = 0, resetUntil = 0;
-  let accountFingerprint = readAccountFingerprint();
   let inFlight = null, activeAbort = null, queued = false, stopped = false, stateWatcher, timer, retryTimer;
   const listUsageHomes = discoverUsageHomes ?? (() => discoverIsolatedUsageHomes({ stateFile, home, env }));
 
   function hydrate(stored, now) {
-    if (!accountFingerprint || stored?.accountFingerprint !== accountFingerprint) return;
     const existing = freshQuota(stored?.quota, stored?.quotaUpdatedAt, now);
     if (existing.available && (!quotaUpdatedAt || stored.quotaUpdatedAt > quotaUpdatedAt)) {
       quota = lastAvailableQuota = existing;
@@ -104,16 +101,9 @@ export function createDesktopQuotaPoller({
 
   function refresh({ force = false } = {}) {
     if (stopped) return Promise.resolve(false);
-    const now = clock();
-    const currentFingerprint = readAccountFingerprint();
-    if (currentFingerprint !== accountFingerprint) {
-      accountFingerprint = currentFingerprint;
-      quota = lastAvailableQuota = emptyQuota;
-      quotaUpdatedAt = lastBusy = resetUntil = 0;
-    }
-    const stored = readJson(quotaFile);
+    const now = clock(), stored = readJson(quotaFile);
     hydrate(stored, now);
-    if (hasActiveSidecarQuota(stored, now, sidecarFreshMs, accountFingerprint)) { clearRetry(); return Promise.resolve(false); }
+    if (hasActiveSidecarQuota(stored, now, sidecarFreshMs)) { clearRetry(); return Promise.resolve(false); }
     if (!force && quota.available && quotaUpdatedAt && now - quotaUpdatedAt < refreshIntervalMs) return Promise.resolve(false);
     if (inFlight) { queued = true; return inFlight; }
 
@@ -123,7 +113,7 @@ export function createDesktopQuotaPoller({
         queued = false;
         const startNow = clock(), before = readJson(quotaFile);
         hydrate(before, startNow);
-        if (hasActiveSidecarQuota(before, startNow, sidecarFreshMs, accountFingerprint)) { clearRetry(); break; }
+        if (hasActiveSidecarQuota(before, startNow, sidecarFreshMs)) { clearRetry(); break; }
         const controller = new AbortController();
         activeAbort = controller;
         let next = emptyQuota;
@@ -154,17 +144,10 @@ export function createDesktopQuotaPoller({
           retryTimer.unref?.();
         }
         const afterNow = clock();
-        const afterFingerprint = readAccountFingerprint();
-        if (afterFingerprint !== accountFingerprint) {
-          accountFingerprint = afterFingerprint;
-          quota = lastAvailableQuota = emptyQuota;
-          quotaUpdatedAt = lastBusy = resetUntil = 0;
-          break;
-        }
         try {
           if (withFileLock(quotaFile, () => {
             const latest = readJson(quotaFile);
-            if (hasActiveSidecarQuota(latest, afterNow, sidecarFreshMs, accountFingerprint)) return false;
+            if (hasActiveSidecarQuota(latest, afterNow, sidecarFreshMs)) return false;
             hydrate(latest, afterNow);
             if (next?.available && afterNow >= quotaUpdatedAt) {
               if (quotaSignals(lastAvailableQuota, next).reset) resetUntil = afterNow + resetMs;
@@ -175,7 +158,7 @@ export function createDesktopQuotaPoller({
             if (activeCount > 0) lastBusy = afterNow;
             writeJson(quotaFile, {
               quota, quotaUpdatedAt, activeCount, lastBusy, resetUntil,
-              source: 'desktop', accountFingerprint, updatedAt: Math.max(latest?.updatedAt ?? 0, afterNow)
+              source: 'desktop', updatedAt: Math.max(latest?.updatedAt ?? 0, afterNow)
             });
             return true;
           })) updated = true;

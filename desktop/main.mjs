@@ -1,21 +1,25 @@
-import { BrowserWindow, Menu, Tray, app, globalShortcut, ipcMain, nativeImage, protocol, screen } from 'electron';
+import { BrowserWindow, Menu, Tray, app, globalShortcut, ipcMain, nativeImage, powerMonitor, protocol, screen } from 'electron';
+import { watchHostFocus } from './host-focus.mjs';
 import { watchFile } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   claimRoutineGreeting, clearAutoStartDismissed, desktopHostPath, desktopMask, desktopPidPath, desktopPositionKeys, desktopQuitPath, desktopScales, desktopToyPath,
-  markAutoStartDismissed,
-  unifiedConfigPath, readJson, readUnifiedConfig, resetDesktopPositions, setUnifiedConfig, watchUnifiedConfig, writeJson
+  markAutoStartDismissed, unifiedConfigPath, readJson, readUnifiedConfig, resetDesktopPositions, setUnifiedConfig, watchUnifiedConfig, writeJson
 } from '../scripts/runtime-paths.mjs';
 import { clearDesktopRecord, currentDesktopHost, desktopHeartbeatIntervalMs, sameDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
 import { createCompactionTracker } from '../scripts/context-engine.mjs';
+import { discoverDuetVideos } from '../scripts/duet-assets.mjs';
+import { roleDuetMedia } from '../scripts/role-duet.mjs';
+import { characterForConversation } from '../scripts/character-selection.mjs';
+import { getCharacter } from '../scripts/character-registry.mjs';
 import { readSkinMedia } from '../scripts/asset-resolver.mjs';
 import { evaluateRoutine } from '../scripts/routine.mjs';
 import { contextTokenCount } from '../scripts/context-display.mjs';
 import { createActionPlayback, createTokenReward, dragAction, dragInteracts } from './action-playback.mjs';
 import { loadCharacter } from './character-loader.mjs';
 import { usesWindowShape } from './hit-test.mjs';
-import { createOverlayInput, popupOverlayMenu } from './overlay-input.mjs';
+import { createOverlayInput, nextInputPollInterval, popupOverlayMenu } from './overlay-input.mjs';
 import { connectX11InputShape } from './x11-input-shape.mjs';
 import { createTaskbarHost } from './taskbar-host.mjs';
 import { baseSize, desktopAnchorPoint, dockedRingPoint, petNearHorizontalEdge, placeDesktopWindow,
@@ -37,6 +41,7 @@ const mac = process.platform === 'darwin';
 const win = process.platform === 'win32';
 const x11 = process.platform === 'linux';
 const shapedInput = usesWindowShape(process.platform, process.env);
+const isWindowVisible = window => Boolean(window && !window.isDestroyed() && window.isVisible());
 const validScreenPoint = point => Number.isFinite(point?.x) && Number.isFinite(point?.y) &&
   Math.abs(point.x) <= 1_000_000 && Math.abs(point.y) <= 1_000_000;
 const visibilityShortcut = 'CommandOrControl+Shift+G';
@@ -48,6 +53,7 @@ const groups = [
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'gemini-skin', privileges: { standard: true, stream: true } }]);
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=128');
 if (x11) app.commandLine.appendSwitch('ozone-platform', 'x11');
 if (mac && !readUnifiedConfig().showDockIcon) app.dock?.hide();
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -67,11 +73,20 @@ async function start() {
     app.quit();
     return;
   }
-  const character = loadCharacter({ ...characterPack, skin: presentation.skin }, log);
+  const loadedCharacters = new Map();
+  function loadPack(id) {
+    if (!loadedCharacters.has(id)) loadedCharacters.set(id,
+      loadCharacter({ ...characterPack, characterId: id, skin: presentation[getCharacter(id).skinKey] }, log));
+    return loadedCharacters.get(id);
+  }
+  let character = loadPack(characterForConversation(presentation).id);
+  const duetMedia = Object.fromEntries(['gemini', 'claude'].map(id =>
+    [id, roleDuetMedia(loadPack(id).assetsFor('default'))]));
+  const combinedDuets = discoverDuetVideos({ target: 'desktop' }).urls;
   let assets = character;
   const source = createAntigravityAdapter(character);
   const quotaPoller = createDesktopQuotaPoller();
-  let actions = new Map(character.actions.map(action => [action.id, action]));
+  let actions = new Map([...character.actions, ...character.variants].map(action => [action.id, action]));
   const actionIds = new Set(actions.keys());
   const settings = {
     lockAction: !presentation.autoMode,
@@ -106,10 +121,27 @@ async function start() {
   let petAnchor;
   let placementPending = false;
   let overlayHidden = false;
+  let hostActive = false;
+  let stopFocus;
+  function syncFocusMode() {
+    stopFocus?.();
+    hostActive = false;
+    stopFocus = !settings.alwaysOnTop ? watchHostFocus(active => {
+      if (exiting || active === hostActive) return;
+      hostActive = active;
+      if (active === null) setAlwaysOnTop();
+      if (!active && drag) endDrag();
+      syncVisibility();
+    }, error => log('Antigravity focus monitor', error)) : undefined;
+  }
   let lastUpdate = 0;
   let ringsRevealed = false;
   let nearEdge = false;
   let drag;
+  let dragMoveTimer;
+  let lastDragMoveAt = 0;
+  const dragFrameMs = 16;
+  const x11CalibrateMs = 80;
   let patCount = 0;
   let sleepyTapCount = 0;
   let current;
@@ -119,45 +151,67 @@ async function start() {
   let quotaRowsKey;
   let quotaRows;
   let tray;
-  let taskbarHost;
   let trayMenuKey;
   let updateTimer;
   let inputTimer;
   let inputInterval;
+  let lastCursorNear = false;
+  let systemPaused = false;
   let dockHideTimer;
   let heartbeatTimer;
   let quitTimer;
   let desktopPublished = false;
   let lastDockShow = -Infinity;
+  let taskbarHost;
   const instance = { pid: process.pid, startedAt: Date.now() };
   let exiting = false;
   const inputShape = shapedInput ? await connectX11InputShape() : null;
   const ringKinds = ['quota', 'context'];
+  const ringDisposeDelayMs = Math.max(0, Number(process.env.GEMINI_CHAN_RING_IDLE_MS ?? 15_000) || 0);
   const overlays = new Map();
   let windowsReady = false;
 
-  for (const kind of ['character', ...ringKinds]) {
+  function cancelRingDispose(overlay) {
+    if (!overlay?.hideDestroyTimer) return;
+    clearTimeout(overlay.hideDestroyTimer);
+    overlay.hideDestroyTimer = undefined;
+  }
+
+  function scheduleRingDispose(overlay) {
+    if (!overlay || overlay.kind === 'character' || overlay.hideDestroyTimer || exiting || overlay.disposing) return;
+    overlay.hideDestroyTimer = setTimeout(() => {
+      overlay.hideDestroyTimer = undefined;
+      if (exiting || overlay.disposing || drag?.overlay === overlay || overlay.window.isDestroyed() || overlay.window.isVisible()) return;
+      const visible = visibleDesktopElements(presentation, ringsRevealed);
+      if (visible[overlay.kind] && !overlayHidden) return;
+      overlay.disposing = true;
+      overlay.rejectLoad?.(new Error('Ring overlay disposed while hidden'));
+      overlays.delete(overlay.kind);
+      overlay.window.destroy();
+    }, ringDisposeDelayMs);
+    overlay.hideDestroyTimer.unref?.();
+  }
+
+  function createOverlayWindow(kind) {
     const window = new BrowserWindow({
       ...baseSize, title: character.name, icon: character.logoPath,
       transparent: true, backgroundColor: '#00000000', frame: false, hasShadow: false,
       resizable: false, maximizable: false, fullscreenable: false,
-      focusable: false, thickFrame: false, skipTaskbar: !presentation.showDockIcon, show: false,
+      focusable: false, thickFrame: false, skipTaskbar: win || !presentation.showDockIcon, show: false,
       ...(mac && { type: 'panel', enableLargerThanScreen: true }),
       webPreferences: { preload: localFile('./preload.cjs'), partition: 'overlay-' + kind,
         sandbox: true, contextIsolation: true, nodeIntegration: false }
     });
-    if (win) window.setSkipTaskbar?.(true);
     const page = window.webContents;
     const input = createOverlayInput(window, inputShape);
-    const overlay = { kind, window, page, input, loading: true, reloadAttempts: 0 };
-    window.on('closed', () => input.dispose?.());
+    const overlay = { kind, window, page, input, loading: true, reloadAttempts: 0, calibrationPending: false };
     overlays.set(kind, overlay);
     page.on('will-navigate', event => event.preventDefault());
     page.setWindowOpenHandler(() => ({ action: 'deny' }));
     page.on('render-process-gone', (_event, details) => {
       log('render-process-gone', { kind, ...details });
       overlay.rejectLoad?.(new Error('Renderer exited during load'));
-      if (windowsReady && !exiting && !overlay.loading && !overlay.failed) void loadWindow(overlay, true);
+      if (windowsReady && !exiting && !overlay.disposing && !overlay.loading && !overlay.failed) void loadWindow(overlay, true);
     });
     page.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
       log('did-fail-load', { kind, code, description, url, isMainFrame });
@@ -170,18 +224,34 @@ async function start() {
     syncWindowLevel(window);
     input.poll();
     window.on('close', event => {
-      if (exiting) return;
+      if (exiting || overlay.disposing) return;
       event.preventDefault();
       if (window.isVisible()) hideElement(kind);
     });
     window.on('show', () => {
+      cancelRingDispose(overlay);
+      if (x11 && overlay.calibrationPending && !drag) scheduleOverlayCalibration(overlay);
       input.invalidate();
       input.poll(screen.getCursorScreenPoint());
     });
     window.on('hide', () => {
+      stopOverlayCalibrationTimer(overlay);
       if (drag?.overlay === overlay) endDrag();
       input.poll();
     });
+    window.on('closed', () => {
+      cancelRingDispose(overlay);
+      clearOverlayCalibration(overlay);
+      input.dispose();
+      if (drag?.overlay === overlay) endDrag({ windowClosed: true });
+    });
+    return overlay;
+  }
+
+  createOverlayWindow('character');
+  const initialVisible = visibleDesktopElements(presentation, ringsRevealed);
+  for (const kind of ringKinds) {
+    if (initialVisible[kind]) createOverlayWindow(kind);
   }
 
   const pet = overlays.get('character');
@@ -252,6 +322,7 @@ async function start() {
   function publishDesktopStatus() {
     if (desktopPublished) return;
     desktopPublished = true;
+    try { clearAutoStartDismissed(); } catch {}
     const heartbeat = () => {
       try { writeJson(desktopPidPath, { ...instance, heartbeatAt: Date.now() }); }
       catch (error) { log('Could not publish desktop pet status', error); }
@@ -270,6 +341,7 @@ async function start() {
   function syncWindowLevel(target) {
     if (mac) target.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     if (settings.alwaysOnTop) target.setAlwaysOnTop(true, 'screen-saver', 1);
+    else if (hostActive !== null) target.setAlwaysOnTop(true, 'floating');
     else target.setAlwaysOnTop(false);
   }
 
@@ -277,7 +349,7 @@ async function start() {
     for (const { window } of overlays.values()) if (!window.isDestroyed()) syncWindowLevel(window);
   }
 
-  // A user-initiated close suppresses auto-start for this Antigravity host.
+  // Record a user-initiated close so auto-start does not immediately relaunch the pet.
   function quitByUser() {
     try {
       const hostPid = currentDesktopHost(process.env.GEMINI_CHAN_HOST_PID);
@@ -290,7 +362,9 @@ async function start() {
     if (show && !exiting) {
       taskbarHost ??= createTaskbarHost(BrowserWindow, {
         title: character.name, icon: character.logoPath,
+        // Clicking the taskbar button toggles the pet overlays.
         onClick: toggleVisibility,
+        // Closing the taskbar window quits the app.
         onClose: quitByUser
       });
     } else {
@@ -338,33 +412,127 @@ async function start() {
   }
 
   function pollInput() {
-    if (!windowsReady || exiting) return;
-    const feather = window.isVisible() && !drag?.character && current?.toy === 'feather';
+    if (!windowsReady || exiting || systemPaused) return;
+    const feather = isWindowVisible(window) && !drag?.character && current?.toy === 'feather';
     let cursor;
+    let cursorNear = false;
     for (const { window, input } of overlays.values()) {
       if (!input.nativeShapeActive && !window.isDestroyed() && window.isVisible()) {
-        input.poll(cursor ??= screen.getCursorScreenPoint());
+        cursor ??= screen.getCursorScreenPoint();
+        input.poll(cursor);
+        if (!cursorNear && input.isCursorNear(cursor)) cursorNear = true;
       }
+    }
+    if (cursorNear !== lastCursorNear) {
+      lastCursorNear = cursorNear;
+      syncInputTimer();
     }
     if (feather) pushCursor(cursor ?? screen.getCursorScreenPoint());
   }
 
   function syncInputTimer() {
     if (!windowsReady || exiting) return;
-    const feather = window.isVisible() && !drag?.character && current?.toy === 'feather';
+    const feather = isWindowVisible(window) && !drag?.character && current?.toy === 'feather';
     const needsCursor = [...overlays.values()].some(({ window, input }) =>
       !window.isDestroyed() && window.isVisible() && !input.nativeShapeActive);
-    const interval = feather || needsCursor ? 15 : 250;
+    const interval = nextInputPollInterval({ feather, needsCursor, cursorNear: lastCursorNear, suspended: systemPaused });
     if (interval === inputInterval) return;
     clearInterval(inputTimer);
+    inputTimer = undefined;
     inputInterval = interval;
-    inputTimer = setInterval(pollInput, interval);
+    if (interval > 0) inputTimer = setInterval(pollInput, interval);
+  }
+
+  function setSystemPaused(paused) {
+    if (systemPaused === paused || exiting) return;
+    systemPaused = paused;
+    syncInputTimer();
+    if (!windowsReady) return;
+    if (!paused) update();
+    for (const overlay of overlays.values()) {
+      if (!overlay.loading && isWindowVisible(overlay.window) && !overlay.page.isCrashed()) {
+        overlay.page.send('pet:update', stateFor(overlay.kind));
+      }
+    }
+  }
+
+  function stopOverlayCalibrationTimer(overlay) {
+    clearTimeout(overlay.calibrateTimer);
+    overlay.calibrateTimer = undefined;
+  }
+
+  function clearOverlayCalibration(overlay) {
+    stopOverlayCalibrationTimer(overlay);
+    overlay.calibrationPending = false;
+  }
+
+  function calibrateOverlayBounds(overlay) {
+    overlay.calibrateTimer = undefined;
+    // The active gesture will reschedule any pending calibration when it ends.
+    if (exiting || drag || overlay.window.isDestroyed() || !overlay.window.isVisible()) return;
+    const requested = overlay.requestedBounds;
+    if (!requested) return;
+    const live = overlay.window.getBounds();
+    overlay.calibrationPending = false;
+    if (!Number.isFinite(live?.x) || !Number.isFinite(live?.y)) return;
+    // Ignore <= 1 DIP fractional-scale pixel rounding; calibrate only when the WM clamped the window.
+    if (Math.abs(live.x - requested.x) <= 1 && Math.abs(live.y - requested.y) <= 1) return;
+    const calibrated = { x: live.x, y: live.y, width: requested.width, height: requested.height };
+    overlay.actualBounds = calibrated;
+    overlay.requestedBounds = calibrated;
+    const scale = overlay.scale ?? windowScale ?? 1;
+    const display = screen.getDisplayNearestPoint({ x: calibrated.x, y: calibrated.y });
+    overlay.input.place(calibrated, scale, display.scaleFactor || 1);
+    overlay.input.poll(screen.getCursorScreenPoint());
+    if (overlay.kind === 'character') {
+      position = calibrated;
+      const config = { ...presentation, showPet: true, showQuotaRing: false, showContextRing: false, contourEdges: true };
+      petAnchor = desktopAnchorPoint(calibrated, layoutSide, scale, config);
+    } else if (overlay.ringTargetBounds && overlay.ringBase) {
+      const nextRing = {
+        x: overlay.ringBase.x + (overlay.ringTargetBounds.x - calibrated.x) / scale,
+        y: overlay.ringBase.y + (overlay.ringTargetBounds.y - calibrated.y) / scale
+      };
+      const ringChanged = !overlay.ring || overlay.ring.x !== nextRing.x || overlay.ring.y !== nextRing.y;
+      overlay.ring = nextRing;
+      if (ringChanged && !overlay.loading && !overlay.page.isCrashed()) {
+        overlay.page.send('pet:ring-layout', overlay.ring);
+      }
+    }
+  }
+
+  function scheduleOverlayCalibration(overlay) {
+    if (!x11) return;
+    stopOverlayCalibrationTimer(overlay);
+    overlay.calibrationPending = true;
+    if (drag) return;
+    overlay.calibrateTimer = setTimeout(() => calibrateOverlayBounds(overlay), x11CalibrateMs);
+    overlay.calibrateTimer.unref?.();
   }
 
   function placeOverlay(overlay, bounds, scale, display) {
     const { window, page, input } = overlay;
-    window.setBounds(bounds);
-    const actual = window.getBounds();
+    let actual;
+    if (x11) {
+      const prev = overlay.requestedBounds;
+      const sameBounds = Boolean(prev && overlay.displayId === display.id &&
+        prev.x === bounds.x && prev.y === bounds.y && prev.width === bounds.width && prev.height === bounds.height);
+      actual = overlay.actualBounds;
+      if (!sameBounds || !actual) {
+        const normalized = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+        overlay.requestedBounds = normalized;
+        overlay.displayId = display.id;
+        window.setBounds(normalized);
+        // On X11, ConfigureNotify is asynchronous so a synchronous getBounds() right after
+        // setBounds() returns the previous frame's position and rounds fractional-DPI sizes up.
+        actual = normalized;
+        overlay.actualBounds = actual;
+        scheduleOverlayCalibration(overlay);
+      }
+    } else {
+      window.setBounds(bounds);
+      actual = window.getBounds();
+    }
     input.place(actual, scale, display.scaleFactor || 1);
     if (overlay.scale !== scale) {
       page.setZoomFactor(scale);
@@ -378,33 +546,46 @@ async function start() {
   function placeRing(kind, target, display, placement = placeRingWindow(target, display.workArea,
     presentation.scale, presentation.edgeInset)) {
     const overlay = overlays.get(kind);
+    if (!overlay || overlay.window.isDestroyed()) return;
     const { bounds, center, scale, ring } = placement;
+    overlay.ringTargetBounds = bounds;
+    overlay.ringBase = ring;
     const actual = placeOverlay(overlay, bounds, scale, display);
     overlay.center = center;
-    overlay.ring = { x: ring.x + (bounds.x - actual.x) / scale, y: ring.y + (bounds.y - actual.y) / scale };
-    if (!overlay.loading && !overlay.page.isCrashed()) overlay.page.send('pet:ring-layout', overlay.ring);
+    const nextRing = { x: ring.x + (bounds.x - actual.x) / scale, y: ring.y + (bounds.y - actual.y) / scale };
+    const ringChanged = !overlay.ring || overlay.ring.x !== nextRing.x || overlay.ring.y !== nextRing.y;
+    overlay.ring = nextRing;
+    if ((!x11 || ringChanged) && !overlay.loading && !overlay.page.isCrashed()) {
+      overlay.page.send('pet:ring-layout', overlay.ring);
+    }
   }
 
   function place(target = presentation.characterPosition, display, dragging = false) {
     const petDisplay = display ?? (target ? screen.getDisplayNearestPoint(target) : screen.getPrimaryDisplay());
     const workArea = petDisplay.workArea;
-    const config = { ...presentation, showPet: true, showQuotaRing: false, showContextRing: false, contourEdges: true };
+    const lockSide = x11 && dragging;
+    const config = {
+      ...presentation, showPet: true, showQuotaRing: false, showContextRing: false, contourEdges: true,
+      ...(lockSide && { lockSide: true })
+    };
+    const referenceSide = lockSide ? layoutSide : config.side;
     // A saved point is the stage anchor in screen DIPs. Convert it using the
     // destination zoom so changing size or display does not shift the anchor.
-    const { scale } = placeDesktopWindow(null, workArea, config);
-    const offset = desktopAnchorPoint({ x: 0, y: 0 }, config.side, scale, config);
+    const { scale } = placeDesktopWindow(null, workArea, config, referenceSide);
+    const offset = desktopAnchorPoint({ x: 0, y: 0 }, referenceSide, scale, config);
     const origin = target && { x: target.x - offset.x, y: target.y - offset.y };
-    const { side, ...bounds } = placeDesktopWindow(origin, workArea, config);
+    const { side, ...bounds } = placeDesktopWindow(origin, workArea, config, referenceSide);
     const changedSide = layoutSide !== side;
     layoutSide = side;
     windowScale = bounds.scale;
     const { x, y, width, height } = bounds;
-    position = placeOverlay(pet, { x, y, width, height }, windowScale, petDisplay);
+    if (!window.isDestroyed()) position = placeOverlay(pet, { x, y, width, height }, windowScale, petDisplay);
     petAnchor = desktopAnchorPoint(position, side, windowScale, config);
     nearEdge = petNearHorizontalEdge(position, side, windowScale, config, workArea);
     const rings = ringKinds.flatMap(kind => {
       const saved = presentation[desktopPositionKeys[kind]];
-      if (drag?.overlay.kind === kind || (dragging && saved)) return [];
+      const ringOverlay = overlays.get(kind);
+      if (!ringOverlay || ringOverlay.window.isDestroyed() || drag?.overlay.kind === kind || (dragging && saved)) return [];
       const target = saved ?? dockedRingPoint(kind, position, side, windowScale, presentation);
       const display = saved ? screen.getDisplayNearestPoint(saved) : petDisplay;
       return [{ kind, target, display, displayId: display.id, workArea: display.workArea }];
@@ -420,6 +601,19 @@ async function start() {
   function syncVisibility() {
     if (!windowsReady || exiting) return;
     const visible = visibleDesktopElements(presentation, ringsRevealed);
+    if (!overlayHidden) {
+      let createdRing = false;
+      for (const kind of ringKinds) {
+        if (!visible[kind]) continue;
+        const existing = overlays.get(kind);
+        if (!existing || existing.window.isDestroyed()) {
+          const overlay = createOverlayWindow(kind);
+          createdRing = true;
+          void loadWindow(overlay);
+        }
+      }
+      if (createdRing) place();
+    }
     const requested = [...overlays.values()].filter(({ kind }) => visible[kind]);
     if (requested.length && requested.every(({ failed, window }) => failed || window.isDestroyed())) {
       app.quit();
@@ -428,15 +622,22 @@ async function start() {
     for (const [kind, overlay] of overlays) {
       const { window, page, input, loading, failed } = overlay;
       if (loading || failed || window.isDestroyed() || page.isCrashed()) continue;
-      const show = visible[kind] && !overlayHidden;
-      if (show && !window.isVisible()) {
-        input.poll(screen.getCursorScreenPoint());
-        window.showInactive();
-        page.send('pet:update', { ...stateFor(kind), overlayRestored: true });
-        publishDesktopStatus();
-      } else if (!show && window.isVisible()) {
-        page.send('pet:dismiss-report');
-        window.hide();
+      // A ready pet can start in the background and must still accept stop requests.
+      if (visible[kind]) publishDesktopStatus();
+      const show = visible[kind] && !overlayHidden && (settings.alwaysOnTop || hostActive !== false);
+      if (show) {
+        cancelRingDispose(overlay);
+        if (!window.isVisible()) {
+          input.poll(screen.getCursorScreenPoint());
+          window.showInactive();
+          page.send('pet:update', { ...stateFor(kind), overlayRestored: true });
+        }
+      } else {
+        if (window.isVisible()) {
+          page.send('pet:dismiss-report');
+          window.hide();
+        }
+        if (kind !== 'character') scheduleRingDispose(overlay);
       }
     }
     syncInputTimer();
@@ -465,16 +666,18 @@ async function start() {
       placementPending = false;
       place();
     }
-    syncVisibility();
     if (previous.autoMode !== presentation.autoMode || previous.pinned !== presentation.pinned) {
+      actionSelectionRevision++;
       clips.cancel(Date.now());
       playback.setLocked(!presentation.autoMode);
       playback.select(presentation.autoMode ? null : presentation.pinned ?? source.idleAction);
     }
     if (settings.alwaysOnTop !== presentation.alwaysOnTop) {
       settings.alwaysOnTop = presentation.alwaysOnTop;
+      syncFocusMode();
       setAlwaysOnTop();
     }
+    syncVisibility();
     if (previous.showDockIcon !== presentation.showDockIcon) {
       syncDockVisibility(presentation.showDockIcon);
     }
@@ -491,6 +694,7 @@ async function start() {
         ![null, 'feather', 'yarn'].includes(request.kind) ||
         (request.kind && !presentation.showPet)) return;
     toy.select(request.kind);
+    if (request.kind && clips.active?.routineAmbient) clips.cancel(Date.now());
     playback.interrupt();
     source.interact();
   }
@@ -505,16 +709,35 @@ async function start() {
     }
     syncToy();
     const { showPet, showQuotaRing, showContextRing: showContext, language, sfxEnabled, contextRingMode, ignoreReducedMotion } = presentation;
-    // Desktop playback schedules its own idle actions while the adapter tracks work and quotas.
-    const snapshot = source.snapshot(false, quotaSelection, true);
     const now = Date.now();
     const routine = evaluateRoutine(new Date(now));
     clips.expire(now);
-    const nextAssets = clips.active ? assets : character.assetsFor(presentation.skin, routine);
+    // Desktop playback schedules its own idle actions while the adapter tracks work and quotas.
+    let characterEvidence;
+    const snapshot = source.snapshot(false, quotaSelection, true, Boolean(clips.active),
+      (context, hook, conversationId) => {
+        if (drag?.character || (clips.active && presentation.characterMode === 'auto' &&
+            conversationId === visibleConversation)) return character;
+        const selected = characterForConversation(presentation, context, hook, conversationId);
+        characterEvidence = selected.reason;
+        const pack = loadPack(selected.id);
+        if (pack !== character) {
+          clips.cancel(now);
+          playback.interrupt();
+          sleepTaps.reset();
+          currentQuote = undefined;
+          actionSelectionRevision++;
+          character = pack;
+          tray?.setToolTip(character.name);
+        }
+        return pack;
+      });
+    const nextAssets = clips.active ? assets :
+      character.assetsFor(presentation[getCharacter(character.characterId).skinKey], routine);
     if (assets !== nextAssets) {
       assets = nextAssets;
-      actions = new Map(assets.actions.map(action => [action.id, action]));
-      source.setActions(assets.actions);
+      actions = new Map([...assets.actions, ...assets.variants].map(action => [action.id, action]));
+      source.setActions(assets.actions, assets.variants);
       playback.setActions(assets.actions);
     }
     const compressed = trackCompaction(snapshot.context);
@@ -529,7 +752,7 @@ async function start() {
       compaction = undefined;
       compactionUntil = 0;
     }
-    if (compressed && (window.isVisible() || overlays.get('context').window.isVisible())) {
+    if (compressed && (window.isVisible() || isWindowVisible(overlays.get('context')?.window))) {
       compaction = compressed;
       compactionUntil = now + oneShotMs;
       playSound('compaction');
@@ -596,13 +819,10 @@ async function start() {
         drag?.character && drag.moving ||
         candidate?.interactive && previousClip?.key !== candidate.key ||
         previousClip?.routineAmbient && (settings.lockAction || normal === 'reset_hype') ||
-        previousClip?.ambientVideo && (snapshot.hasActiveWork || snapshot.recovering || snapshot.hookOneShotToken ||
-          poke || normal === 'reset_hype') ||
         previousClip?.sleepEdge && (snapshot.hasActiveWork || snapshot.recovering || playback.selected || settings.lockAction ||
-          snapshot.hookOneShotToken || poke || normal === 'reset_hype') ||
-        poke?.id === 'pout_turn' && (previousClip?.id === 'sweat' || isPetting(previousClip?.id))
+          snapshot.hookOneShotToken || normal === 'reset_hype')
     });
-    if (clip && clip !== previousClip) source.coverPose?.();
+    if (clip && clip !== previousClip) source.coverPose();
     const toyState = toyEligible && !clip ? 'idle' : 'busy';
     const id = dragAction(drag, clip?.id ?? (candidate?.id === normal ? 'idle' : normal));
     const normalAction = actions.get(id) ?? actions.get(source.idleAction) ?? assets.actions[0];
@@ -614,7 +834,11 @@ async function start() {
       quotaRowsKey = rowsKey;
       quotaRows = rows;
     }
-    const next = { action, activeSkinId: assets.activeSkinId, availableSkins: assets.availableSkins,
+    const next = { action, characterId: assets.characterId, activeSkinId: assets.activeSkinId, availableSkins: assets.availableSkins,
+      characterEvidence, characterMode: presentation.characterMode, roleDuetMedia: duetMedia, combinedDuets,
+      duetChildConversation: snapshot.duetChildConversation, parallelDuet: snapshot.parallelDuet,
+      exhaustedDuetFamilies: snapshot.exhaustedDuetFamilies,
+      duetInferredConversation: snapshot.duetInferredConversation, duetInferredWork: snapshot.duetInferredWork,
       fallbackFrame: assets.fallbackFrame, side: layoutSide, conversationId: visibleConversation, showBubble: settings.showBubble,
       showPet, showQuotaRing, language, sfxEnabled, ignoreReducedMotion, patCount, sleepyTapCount, compaction,
       quotaRingDisplay: presentation.quotaRingDisplay, contextRingDisplay: presentation.contextRingDisplay,
@@ -632,7 +856,7 @@ async function start() {
     if (!current || Object.keys(next).some(key => current[key] !== next[key])) {
       current = next;
       for (const overlay of overlays.values()) {
-        if (!overlay.loading && overlay.window.isVisible() && !overlay.page.isCrashed()) {
+        if (!overlay.loading && isWindowVisible(overlay.window) && !overlay.page.isCrashed()) {
           overlay.page.send('pet:update', stateFor(overlay.kind));
         }
       }
@@ -661,7 +885,7 @@ async function start() {
       }
     }
     if (tray && x11) {
-      const key = JSON.stringify([settings, presentation, quotaSelection, playback.selected, toy.kind, overlayHidden]);
+      const key = JSON.stringify([settings, presentation, assets.characterId, quotaSelection, playback.selected, toy.kind, overlayHidden]);
       if (key !== trayMenuKey) {
         tray.setContextMenu(buildMenu());
         trayMenuKey = key;
@@ -705,7 +929,7 @@ async function start() {
 
   function playSound(scene) {
     if (!presentation.sfxEnabled) return;
-    const visible = [...overlays.values()].find(({ window, page }) => window.isVisible() && !page.isCrashed());
+    const visible = [...overlays.values()].find(({ window, page }) => isWindowVisible(window) && !page.isCrashed());
     visible?.page.send('pet:chime', scene);
   }
 
@@ -747,32 +971,40 @@ async function start() {
 
   function buildMenu(kind) {
     const prefs = readUnifiedConfig();
-    const selected = playback.selected;
+    const selected = actions.get(playback.selected)?.mediaId ?? playback.selected;
     const { language } = prefs;
     const label = key => t(language, key);
-    const selectedSkin = prefs.skin === 'auto' || assets.availableSkins.some(skin => skin.id === prefs.skin)
-      ? prefs.skin : 'default';
+    const skinKey = getCharacter(assets.characterId).skinKey;
+    const selectedSkin = prefs[skinKey] === 'auto' || assets.availableSkins.some(skin => skin.id === prefs[skinKey])
+      ? prefs[skinKey] : 'default';
     const shared = (key, setting) => ({
       label: label(key), type: 'checkbox', checked: prefs[setting],
       click: item => changePresentation(setting, item.checked)
     });
     return Menu.buildFromTemplate([
-      ...(kind ? [{ label: label(hideSettings[kind][0]), click: () => hideElement(kind) }, { type: 'separator' }] : []),
+      ...(kind ? [{ label: label(kind === 'character' && assets.characterId === 'claude' ? 'Hide Claude-chan' : hideSettings[kind][0]), click: () => hideElement(kind) }, { type: 'separator' }] : []),
+      { label: label('Character'),
+        submenu: [[label('Automatic'), 'auto'],
+          ['Gemini-chan', 'gemini'], ['Claude-chan', 'claude']].map(([name, id]) => ({
+          label: name, type: 'radio', checked: prefs.characterMode === id,
+          click: () => changePresentation('characterMode', id)
+        })) },
       { label: label(source.followLabel), type: 'checkbox', checked: selected === null,
         click: () => selectAction(null) },
       { label: label('Lock Selected Action'), type: 'checkbox', checked: settings.lockAction,
         click: item => {
-          const selectedAction = actions.get(selected);
-          const pinned = item.checked ? selectedAction && !selectedAction.oneShot ? selected : source.idleAction : null;
+          const selectedAction = actions.get(playback.selected);
+          const pinned = item.checked ? selectedAction && !selectedAction.oneShot ? playback.selected : source.idleAction : null;
           if (setUnifiedConfig({ autoMode: !item.checked, pinned })) update({ forceConfig: true });
         } },
+      { label: character.name, enabled: false },
       ...groups.map(([key, group]) => ({
         label: label(key),
-        submenu: character.actions.filter(action => action.group === group).map(action => ({
+        submenu: assets.actions.filter(action => action.group === group && action.id === action.mediaId).map(action => ({
           label: actionLabel(language, action), type: 'checkbox', checked: selected === action.id,
           click: () => selectAction(action.id)
         }))
-      })),
+      })).filter(entry => entry.submenu.length),
       { type: 'separator' },
       { label: label('Feed Tokens'), enabled: prefs.showPet, click: () => {
         if (update({ interactive: true })?.state === 'error') return;
@@ -786,7 +1018,7 @@ async function start() {
         ...assets.availableSkins.map(skin => skin.id === 'default' ? { ...skin, name: label('Default') } : skin)
       ].map(({ id, name, names }) => ({
         label: names?.[language] ?? name, type: 'radio', checked: selectedSkin === id,
-        click: () => changePresentation('skin', id)
+        click: () => changePresentation(skinKey, id)
       })) },
       shared('Show Pet', 'showPet'),
       ...[['Show Quota Ring', 'quotaRingDisplay', 'showQuotaRing'],
@@ -836,13 +1068,28 @@ async function start() {
     ]);
   }
 
-  function moveDrag(overlay, cursor) {
-    if (drag?.overlay !== overlay || !validScreenPoint(cursor)) return;
-    const dx = cursor.x - drag.cursor.x;
-    const dy = cursor.y - drag.cursor.y;
-    const started = !drag.moving && Math.hypot(dx, dy) >= 5;
+  function resolveDragSample(point) {
+    if (validScreenPoint(point)) {
+      return { cursor: point, dx: point.x - drag.cursor.x, dy: point.y - drag.cursor.y, hostSample: false };
+    }
+    if (point === undefined && x11) {
+      const live = screen.getCursorScreenPoint();
+      if (!validScreenPoint(live)) return null;
+      return { cursor: live, dx: live.x - drag.hostCursor.x, dy: live.y - drag.hostCursor.y, hostSample: true };
+    }
+    return null;
+  }
+
+  function applyDragMove(overlay, point) {
+    if (drag?.overlay !== overlay) return;
+    const sample = resolveDragSample(point);
+    if (!sample) return;
+    const { cursor, dx, dy, hostSample } = sample;
+    const started = !drag.moving && (hostSample || Math.hypot(dx, dy) >= 5);
+    if (started) inputShape?.setPaused?.(true);
     drag.moving ||= started;
     if (!drag.moving) return;
+    lastDragMoveAt = Date.now();
     const target = { x: Math.round(drag.position.x + dx), y: Math.round(drag.position.y + dy) };
     const display = screen.getDisplayNearestPoint({ x: Math.round(cursor.x), y: Math.round(cursor.y) });
     if (drag.character) {
@@ -851,13 +1098,60 @@ async function start() {
     } else placeRing(overlay.kind, target, display);
   }
 
-  function endDrag() {
+  function moveDrag(overlay, point) {
+    if (drag?.overlay !== overlay) return;
+    if (!x11) {
+      applyDragMove(overlay, point);
+      return;
+    }
+    if (point !== undefined && !validScreenPoint(point)) return;
+    const elapsed = Date.now() - lastDragMoveAt;
+    if (!drag.moving || elapsed >= dragFrameMs) {
+      clearTimeout(dragMoveTimer);
+      dragMoveTimer = undefined;
+      drag.hasPendingPoint = false;
+      drag.pendingPoint = undefined;
+      applyDragMove(overlay, point);
+      return;
+    }
+    drag.pendingPoint = point;
+    drag.hasPendingPoint = true;
+    if (!dragMoveTimer) {
+      dragMoveTimer = setTimeout(() => {
+        dragMoveTimer = undefined;
+        if (!drag || drag.overlay !== overlay || !drag.hasPendingPoint) return;
+        const nextPoint = drag.pendingPoint;
+        drag.hasPendingPoint = false;
+        drag.pendingPoint = undefined;
+        applyDragMove(overlay, nextPoint);
+      }, dragFrameMs - elapsed);
+    }
+  }
+
+  function resumeOverlayCalibrations() {
+    if (!x11 || exiting) return;
+    for (const overlay of overlays.values()) {
+      if (overlay.calibrationPending && !overlay.window.isDestroyed() && overlay.window.isVisible()) {
+        scheduleOverlayCalibration(overlay);
+      }
+    }
+  }
+
+  function endDrag({ windowClosed = false } = {}) {
     const finished = drag;
     if (!finished) return false;
+    clearTimeout(dragMoveTimer);
+    dragMoveTimer = undefined;
     drag = null;
+    inputShape?.setPaused?.(false);
+    if (windowClosed) {
+      resumeOverlayCalibrations();
+      return false;
+    }
     finished.overlay.input.capture(false);
     finished.overlay.input.poll(screen.getCursorScreenPoint());
     if (finished.moving) {
+      if (x11 && finished.character) placementPending = true;
       const { kind, center } = finished.overlay;
       try {
         if (!setUnifiedConfig({ [desktopPositionKeys[kind]]: finished.character ? petAnchor : center })) {
@@ -870,11 +1164,12 @@ async function start() {
       }
     }
     if (finished.moving || placementPending) update({ interactive: finished.character, forceConfig: true });
+    resumeOverlayCalibrations();
     return finished.moving;
   }
 
   function sender(event) {
-    return [...overlays.values()].find(overlay => overlay.page === event.sender &&
+    return [...overlays.values()].find(overlay => overlay.page === event.sender && !overlay.window.isDestroyed() &&
       event.senderFrame === overlay.page.mainFrame);
   }
 
@@ -902,14 +1197,15 @@ async function start() {
       showPet: kind === 'character' && presentation.showPet,
       showQuotaRing: kind === 'quota' && presentation.showQuotaRing,
       showContext: kind === 'context' && presentation.showContextRing,
-      showCompactionOnPet: kind === 'character' && !overlays.get('context').window.isVisible(),
-      hasClickRings: hasClickRings(presentation)
+      showCompactionOnPet: kind === 'character' && !isWindowVisible(overlays.get('context')?.window),
+      hasClickRings: hasClickRings(presentation),
+      systemPaused
     };
   }
 
   handle('pet:init', ({ kind, ring }) => {
     update();
-    return { ...stateFor(kind), kind, ring, name: character.name, sidebarWidth,
+    return { ...stateFor(kind), kind, ring, hostDragCursor: x11, name: character.name, sidebarWidth,
       actions: kind === 'character' ? assets.actions : [],
       quote: kind === 'character' && currentQuote?.expiresAt > Date.now() ? currentQuote : undefined };
   });
@@ -932,8 +1228,8 @@ async function start() {
     const reaction = petPokes.react(snapshot.work, Date.now(), language, actionIds);
     if (!reaction) return;
     if (!isPetting(reaction.id)) {
-      const text = reaction.reason ? (character.quoteBooks[language] ?? character.quoteBooks.en).pout[reaction.reason]
-        : reaction.text;
+      const text = reaction.reason ? (character.quoteBooks[language] ?? character.quoteBooks.en).pout?.[reaction.reason]
+        : character.characterId === 'claude' ? source.pickQuote(snapshot.work, false, language) : reaction.text;
       update({ interactive: true });
       if (text) sendQuote({ text, style: 'burst', interactive: true });
       playSound('poke');
@@ -966,6 +1262,7 @@ async function start() {
     if (!presentation.showQuotaRing) return;
     try { source.refreshQuotas(); }
     catch (error) { log('Could not request quota refresh', error); }
+    void quotaPoller.refresh({ force: true });
   }, 'quota');
   let lastReport;
   listen('pet:report-open', overlay => {
@@ -981,7 +1278,7 @@ async function start() {
     contextMenu = buildMenu(kind);
     try {
       popupOverlayMenu(contextMenu, window, () => { contextMenu = undefined; }, process.platform, {
-        tray, position: screen.getCursorScreenPoint(), showTaskbarIcon: () => presentation.showDockIcon
+        tray, position: screen.getCursorScreenPoint(), showTaskbarIcon: () => !win && presentation.showDockIcon
       });
     }
     catch (error) { log('Could not open desktop menu', error); }
@@ -998,8 +1295,13 @@ async function start() {
   listen('pet:drag-start', (overlay, cursor) => {
     if (drag || !overlay.window.isVisible() || !validScreenPoint(cursor)) return;
     const character = overlay.kind === 'character';
-    drag = { overlay, cursor, position: character ? petAnchor : overlay.center,
-      moving: false, character, before: current?.action.id };
+    const hostStart = x11 ? screen.getCursorScreenPoint() : null;
+    drag = {
+      overlay, cursor,
+      hostCursor: validScreenPoint(hostStart) ? hostStart : cursor,
+      position: character ? petAnchor : overlay.center,
+      moving: false, character, before: current?.action.id
+    };
     overlay.input.capture(true);
     overlay.input.poll(drag.cursor);
   }, null);
@@ -1007,7 +1309,11 @@ async function start() {
   listen('pet:drag-cancel', overlay => { if (drag?.overlay === overlay) endDrag(); }, null);
   handle('pet:drag-end', (overlay, point) => {
     if (drag?.overlay !== overlay) return false;
-    moveDrag(overlay, point);
+    clearTimeout(dragMoveTimer);
+    dragMoveTimer = undefined;
+    drag.hasPendingPoint = false;
+    drag.pendingPoint = undefined;
+    applyDragMove(overlay, point);
     return endDrag();
   });
 
@@ -1018,14 +1324,22 @@ async function start() {
   app.on('activate', restore);
   app.on('second-instance', restore);
   const stopWatchdog = watchDesktopParent(process.env.GEMINI_CHAN_HOST_PID, () => app.quit(), { hostPath: desktopHostPath });
+  const onSystemPause = () => setSystemPaused(true);
+  const onSystemResume = () => setSystemPaused(false);
+  for (const event of ['lock-screen', 'suspend']) powerMonitor?.on?.(event, onSystemPause);
+  for (const event of ['unlock-screen', 'resume']) powerMonitor?.on?.(event, onSystemResume);
   app.on('before-quit', () => {
     exiting = true;
     globalShortcut.unregisterAll();
+    for (const event of ['lock-screen', 'suspend']) powerMonitor?.off?.(event, onSystemPause);
+    for (const event of ['unlock-screen', 'resume']) powerMonitor?.off?.(event, onSystemResume);
     clearInterval(updateTimer);
     clearInterval(inputTimer);
     clearTimeout(dockHideTimer);
     taskbarHost?.destroy();
     taskbarHost = undefined;
+    clearTimeout(dragMoveTimer);
+    for (const overlay of overlays.values()) clearOverlayCalibration(overlay);
     clearInterval(heartbeatTimer);
     clearInterval(quitTimer);
     stopWatchdog?.();
@@ -1033,6 +1347,10 @@ async function start() {
   });
   for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) {
     screen.on(event, () => {
+      for (const overlay of overlays.values()) {
+        clearOverlayCalibration(overlay);
+        overlay.requestedBounds = undefined;
+      }
       if (!windowsReady || exiting) return;
       if (drag) placementPending = true;
       else place();
@@ -1050,7 +1368,7 @@ async function start() {
   tray.setToolTip(character.name);
   if (x11) {
     tray.on('click', () => {
-      const anchor = [...overlays.values()].find(({ window }) => window.isVisible())?.window;
+      const anchor = [...overlays.values()].find(({ window }) => isWindowVisible(window))?.window;
       buildMenu().popup(anchor ? { window: anchor } : {});
     });
   } else {
@@ -1064,6 +1382,8 @@ async function start() {
   }
 
   place();
+  syncFocusMode();
+  app.once('before-quit', () => stopFocus?.());
   windowsReady = true;
   log('Desktop pet started', { platform: process.platform, scale: windowScale, position });
   void syncDockVisibility(presentation.showDockIcon);
@@ -1073,11 +1393,13 @@ async function start() {
   // Only background reconciliation is throttled. Config and toy watchers
   // still call update directly, even while the overlays are hidden.
   updateTimer = setInterval(() => {
+    if (systemPaused) return;
     if (!overlayHidden || Date.now() - lastUpdate >= 2000) update();
   }, 300);
   const toyWatcher = watchFile(desktopToyPath, { interval: 100, persistent: false }, () => update());
   quotaPoller.start();
   app.once('before-quit', () => {
+    for (const overlay of overlays.values()) cancelRingDispose(overlay);
     configMonitor.close();
     toyWatcher.stop();
     quotaPoller.stop();

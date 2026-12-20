@@ -1,3 +1,4 @@
+import { bindRoleDuet } from '../scripts/role-duet.mjs';
 import { createLruCache } from '../scripts/lru-cache.mjs';
 import { contextReadouts, contextTokenCount, renderContextBreakdown } from '../scripts/context-display.mjs';
 import { bindRingPopover, contextRingReadout } from './ring-popover.mjs';
@@ -5,8 +6,9 @@ import { actionPlaybackRate, createVideoSlots } from './action-playback.mjs';
 import { createToyRenderer } from './toy-renderer.mjs';
 import { measureVisibleHitRegions } from './hit-test.mjs';
 import { characterHitRegions, ringRadius, ringReportPlacement } from './layout.mjs';
-import { bubbleRemaining, createQuoteThrottle } from './quote-throttle.mjs';
+import { hasBubbleRoom, bubbleRemaining, createQuoteThrottle } from './quote-throttle.mjs';
 import { contextTooltip, quotaName, t } from '../sidecars/gemini_chan/i18n.mjs';
+import { lowQuotaThreshold } from '../sidecars/gemini_chan/quota.mjs';
 import { createSoundPlayer } from '../sidecars/gemini_chan/sfx.mjs';
 import { formatCountdown, formatPercent, quotaMeterCopy, renderQuotaMeter, weeklyQuotaMeter } from '../sidecars/gemini_chan/quota-format.mjs';
 
@@ -65,6 +67,8 @@ const motion = {
   addEventListener: (...args) => reducedMotionQuery.addEventListener(...args),
   removeEventListener: (...args) => reducedMotionQuery.removeEventListener(...args)
 };
+const roleDuet = bindRoleDuet(character, () => state?.showPet && !document.hidden && !motion.matches);
+motion.addEventListener('change', () => { if (motion.matches) roleDuet.stop(); });
 const playToy = createToyRenderer(toy, character, motion, api.toyNear);
 const images = createLruCache(12, image => {
   image.onload = image.onerror = null;
@@ -75,6 +79,7 @@ const quotes = createQuoteThrottle(showQuote);
 let quoteSeen = 0;
 let state;
 let role;
+let hostDragCursor = false;
 let ringCenter;
 let reportContent;
 let quotaReportMeters = [];
@@ -90,11 +95,14 @@ const popover = bindRingPopover(rings, renderReport, () => true);
 const sound = createSoundPlayer(window.AudioContext, () => Boolean(state?.sfxEnabled));
 const label = (key, values) => t(state?.language, key, values);
 let press;
+let dragFrame;
+let hasPendingDragMove = false;
 let fadeTimer;
 let lastToyMeasure = 0;
 let hideTimer;
 let quoteAnimation;
 let animation;
+let idleTimer;
 let lastTransform = '';
 let drawFrame;
 let frameCount;
@@ -122,7 +130,8 @@ function measureHitRegions() {
   const regions = measureVisibleHitRegions([quotaRing, contextRing, report,
     ...(!bubble.classList.contains('is-popping') ? [bubble] : []),
     ...(state?.toy === 'yarn' ? [toy] : [])], hitShapes);
-  if (!character.hidden) {
+  if (!character.hidden && (video.hasVideo || state?.action?.frames?.length ||
+      state?.action?.spriteSheet || state?.fallbackFrame)) {
     const { x, y, width, height } = character.getBoundingClientRect();
     regions.push(...characterHitRegions({ x, y, width, height }, video.hasVideo));
   }
@@ -143,7 +152,7 @@ function renderQuotaRing(visible, fraction, name) {
   quotaLabel.textContent = available && name ? quotaName(state.language, name) : label('Quota');
   quotaProgress.toggleAttribute('hidden', !available || fraction === 0);
   quotaProgress.setAttribute('stroke-dasharray', `${(fraction ?? 0) * 100} 100`);
-  quotaRing.toggleAttribute('data-low', available && fraction < 0.25);
+  quotaRing.toggleAttribute('data-low', available && fraction < lowQuotaThreshold);
   const meter = weeklyQuotaMeter({ id: state.quotaSelection, resetTime: state.quotaResetTime, fraction }, state);
   const { segments, expected } = meter;
   if (quotaRingSegments !== segments) {
@@ -251,15 +260,33 @@ function kick(impulse) {
   ensureTick();
 }
 
+function hasActivePhysics() {
+  return Boolean(state?.toy || press || landing || Math.abs(lift) > 0.01 || Math.abs(fallVelocity) > 0.01 ||
+    Math.abs(stretch) > 0.0005 || Math.abs(stretchVelocity) > 0.0005 ||
+    Math.abs(tilt) > 0.0005 || Math.abs(tiltVelocity) > 0.0005);
+}
+
 function needsAnimation() {
-  return Boolean(state?.showPet && !document.hidden && !motion.matches &&
-    (drawFrame || state.toy || press || landing || Math.abs(lift) > 0.01 || Math.abs(fallVelocity) > 0.01 ||
-     Math.abs(stretch) > 0.0005 || Math.abs(stretchVelocity) > 0.0005 ||
-     Math.abs(tilt) > 0.0005 || Math.abs(tiltVelocity) > 0.0005));
+  return Boolean(state?.showPet && !document.hidden && !state?.systemPaused && !motion.matches &&
+    (drawFrame || hasActivePhysics()));
 }
 
 function ensureTick() {
-  if (animation === undefined && needsAnimation()) animation = requestAnimationFrame(tick);
+  if (!needsAnimation()) return;
+  if (hasActivePhysics()) {
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+    }
+    if (animation === undefined) animation = requestAnimationFrame(tick);
+    return;
+  }
+  if (animation !== undefined || idleTimer !== undefined) return;
+  const idleDelay = drawFrame ? Math.max(16, Math.min(66, Math.round(frameMs))) : 66;
+  idleTimer = setTimeout(() => {
+    idleTimer = undefined;
+    if (animation === undefined && needsAnimation()) animation = requestAnimationFrame(tick);
+  }, idleDelay);
 }
 
 function tick(now) {
@@ -280,7 +307,7 @@ function tick(now) {
     }
   }
 
-  let dt = Math.min((now - (lastTick ?? now)) / 1000, 0.05);
+  let dt = Math.min((now - (lastTick ?? now)) / 1000, 0.1);
   lastTick = now;
   if (!video.hasVideo) {
     breathPhase = (breathPhase + dt * 2 * Math.PI / (state.action.id === 'sleeping' ? 4.6 : 3)) % (2 * Math.PI);
@@ -330,10 +357,13 @@ function tick(now) {
 
 function syncAnimation() {
   if (animation !== undefined) cancelAnimationFrame(animation);
+  if (idleTimer !== undefined) clearTimeout(idleTimer);
   animation = undefined;
+  idleTimer = undefined;
   lastTick = frameStart = undefined;
-  video.sync(Boolean(state?.showPet && !document.hidden), !motion.matches);
-  if (state?.showPet && !document.hidden && !motion.matches) {
+  const active = Boolean(state?.showPet && !document.hidden && !state?.systemPaused);
+  video.sync(active, !motion.matches);
+  if (active && !motion.matches) {
     ensureTick();
   } else {
     stretch = stretchVelocity = tilt = tiltVelocity = breathPhase = lift = fallVelocity = 0;
@@ -455,6 +485,9 @@ function showQuote(quote) {
   line.textContent = text;
   bubble.dataset.bubbleStyle = style || 'speech';
   bubble.hidden = false;
+  // Keep longer custom quotes beside the character instead of covering the face.
+  delete bubble.dataset.long;
+  if (bubble.offsetHeight > 56) bubble.dataset.long = 'true';
   bubble.classList.remove('popping', 'fading', 'is-popping');
   measureHitRegions();
   cancelAnimationFrame(quoteAnimation);
@@ -530,6 +563,7 @@ function render(next) {
   const previous = state;
   state = next;
   const visibilityChanged = previous?.showPet !== next.showPet;
+  const pausedChanged = Boolean(previous?.systemPaused) !== Boolean(next.systemPaused);
   const motionChanged = Boolean(previous?.ignoreReducedMotion) !== Boolean(next.ignoreReducedMotion);
   document.documentElement.toggleAttribute('data-ignore-reduced-motion', Boolean(next.ignoreReducedMotion));
   const languageChanged = previous?.language !== next.language;
@@ -553,30 +587,32 @@ function render(next) {
   if (visibilityChanged) {
     character.hidden = !next.showPet;
   }
-  if (languageChanged || previous?.hasClickRings !== next.hasClickRings) {
-    character.setAttribute('aria-label', label('Pet {name}', { name: 'Gemini-chan' }));
+  if (languageChanged || previous?.characterId !== next.characterId || previous?.hasClickRings !== next.hasClickRings) {
+    character.setAttribute('aria-label', label('Pet {name}', { name: next.characterId === 'claude' ? 'Claude-chan' : 'Gemini-chan' }));
     character.title = label(next.hasClickRings
       ? 'Click to pet & toggle rings · Drag to move · Right-click for actions'
       : 'Click to pet · Drag to move · Right-click for actions');
     toy.setAttribute('aria-label', label('Play with toy'));
     bubble.title = label('Pop speech bubble');
   }
-  if (previous && previous.activeSkinId !== next.activeSkinId) {
+  const characterChanged = previous?.characterId !== next.characterId;
+  if (previous && (characterChanged || previous.activeSkinId !== next.activeSkinId)) {
     images.clear();
     refreshSkin = true;
   }
   const actionChanged = previous?.action.id !== next.action.id || previous.playbackToken !== next.playbackToken;
   const selectionChanged = previous?.actionSelectionRevision !== next.actionSelectionRevision;
   const toyStarted = Boolean(next.toy) && !previous?.toy;
-  const immediate = selectionChanged || toyStarted || next.immediateAction || document.hidden || motion.matches;
+  const immediate = characterChanged || selectionChanged || toyStarted || next.immediateAction || document.hidden || motion.matches;
   const patted = previous && previous.patCount !== next.patCount;
   if (next.showPet && (actionChanged || visibilityChanged || refreshSkin || selectionChanged)) {
+    bubble.toggleAttribute('data-room', hasBubbleRoom(next.action, next.characterId));
     video.load(next.action, next.playbackToken, refreshSkin, immediate);
     refreshSkin = false;
   } else if (next.showPet && immediate) {
     video.flush?.();
   }
-  if (visibilityChanged || motionChanged || next.overlayRestored) syncAnimation();
+  if (visibilityChanged || pausedChanged || motionChanged || next.overlayRestored) syncAnimation();
   if (patted && next.showPet) {
     makeHearts();
     kick(-2.7);
@@ -588,13 +624,14 @@ function render(next) {
   if (conversationChanged) {
     quotes.discardPending();
   }
-  if (languageChanged || visibilityChanged) {
+  if (characterChanged || languageChanged || visibilityChanged) {
     quotes.reset();
     hideQuote();
   } else if (previous?.showBubble && !state.showBubble) {
     quotes.discardPending();
     if (!activeQuote?.interactive) hideQuote();
   }
+  roleDuet.update(next);
   playToy.render(next.toy);
   if (previous?.toy && !next.toy) {
     hearts.querySelectorAll('.spark').forEach(particle => particle.remove());
@@ -614,6 +651,7 @@ const screenPoint = ({ screenX, screenY }) => ({ x: screenX, y: screenY });
 function bindDrag(element, kind) {
   element.addEventListener('pointerdown', event => {
     if (event.button !== 0 || press) return;
+    if (element === character) roleDuet.stop();
     element.setPointerCapture(event.pointerId);
     press = { element, kind, id: event.pointerId, at: performance.now(), x: event.screenX,
       startX: event.screenX, startY: event.screenY,
@@ -623,11 +661,32 @@ function bindDrag(element, kind) {
   });
 }
 
+function cancelQueuedDragMove() {
+  if (dragFrame !== undefined) {
+    cancelAnimationFrame(dragFrame);
+    dragFrame = undefined;
+  }
+  hasPendingDragMove = false;
+}
+
+function queueDragMove() {
+  hasPendingDragMove = true;
+  if (dragFrame !== undefined) return;
+  dragFrame = requestAnimationFrame(() => {
+    dragFrame = undefined;
+    if (!press || !hasPendingDragMove) return;
+    hasPendingDragMove = false;
+    api.moveDrag();
+  });
+}
+
 document.addEventListener('pointermove', event => {
   if (press?.id !== event.pointerId) return;
-  const dx = event.screenX - press.x;
-  const elapsed = Math.max(8, event.timeStamp - press.lastMove);
-  press.tilt = clamp(dx / elapsed * 8, 10);
+  if (!hostDragCursor || !press.moving) {
+    const dx = event.screenX - press.x;
+    const elapsed = Math.max(8, event.timeStamp - press.lastMove);
+    press.tilt = clamp(dx / elapsed * 8, 10);
+  }
   if (!press.moving) {
     const crossedThreshold = sample => Math.hypot(sample.screenX - press.startX, sample.screenY - press.startY) >= 5;
     press.moving = crossedThreshold(event);
@@ -635,23 +694,28 @@ document.addEventListener('pointermove', event => {
       const crossed = event.getCoalescedEvents?.().find(crossedThreshold);
       if (crossed) {
         press.moving = true;
-        api.moveDrag(screenPoint(crossed));
+        if (!hostDragCursor) api.moveDrag(screenPoint(crossed));
       }
     }
   }
   press.x = event.screenX;
   press.lastMove = event.timeStamp;
-  api.moveDrag(screenPoint(event));
+  if (hostDragCursor) {
+    if (press.moving) queueDragMove();
+  } else {
+    api.moveDrag(screenPoint(event));
+  }
 }, true);
 
 document.addEventListener('pointerup', async event => {
   if (press?.id !== event.pointerId) return;
-  const { kind, at } = press;
+  cancelQueuedDragMove();
+  const { kind, at, moving } = press;
   const short = performance.now() - at < 500;
   const alreadyLifted = lift > 0;
   landing = alreadyLifted;
   press = null;
-  const moved = await api.finishDrag(screenPoint(event));
+  const moved = await api.finishDrag(hostDragCursor && moving ? undefined : screenPoint(event));
   if (kind) {
     if (!moved && short) popover.toggle(kind);
   } else if (moved && !alreadyLifted && !motion.matches) {
@@ -664,6 +728,7 @@ document.addEventListener('pointerup', async event => {
 for (const event of ['pointercancel', 'lostpointercapture']) {
   document.addEventListener(event, ({ pointerId }) => {
     if (press?.id !== pointerId) return;
+    cancelQueuedDragMove();
     landing = lift > 0;
     press = null;
     api.cancelDrag();
@@ -696,7 +761,7 @@ document.addEventListener('keydown', event => {
 });
 closeReport.addEventListener('click', () => popover.close());
 window.addEventListener('resize', () => { positionReport(); measureHitRegions(); });
-document.addEventListener('visibilitychange', () => { syncAnimation(); measureHitRegions(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) roleDuet.stop(); syncAnimation(); measureHitRegions(); });
 motion.addEventListener('change', syncAnimation);
 const resizeObserver = new ResizeObserver(measureHitRegions);
 resizeObserver.observe(character);
@@ -708,6 +773,7 @@ resizeObserver.observe(contextRing);
 async function init() {
   const initial = await api.init();
   role = initial.kind;
+  hostDragCursor = initial.hostDragCursor === true;
   document.body.dataset.role = role;
   positionRing(initial.ring);
   api.onRingLayout(positionRing);

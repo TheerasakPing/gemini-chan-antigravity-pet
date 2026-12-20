@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, normalize, parse, sep } from 'node
 import { languages, normalizeLanguage } from '../sidecars/gemini_chan/i18n.mjs';
 import { isQuotaSelection } from '../sidecars/gemini_chan/quota.mjs';
 import { isWeeklyQuotaSegmentMode, normalizeWeeklyQuotaDays, normalizeWeeklyQuotaSegmentMode, normalizeWeeklyQuotaSegments } from '../sidecars/gemini_chan/quota-format.mjs';
+import { isCharacterId, isCharacterMode, resolveCharacter } from './character-selection.mjs';
 import { leasedWork } from './pose-scheduler.mjs';
 import { desktopAnchorPoint } from '../desktop/layout.mjs';
 
@@ -37,6 +38,7 @@ export const desktopLauncherPath = join(runtime, 'desktop-launcher.json');
 export const desktopPidPath = join(runtime, 'desktop-pet.pid');
 export const desktopQuitPath = join(runtime, 'desktop-pet-quit.json');
 export const desktopAutoStartPath = join(runtime, 'desktop-autostart.json');
+export const sidecarPosePath = join(runtime, 'sidecar-pose.json');
 export const desktopHostPath = join(runtime, 'desktop-host.json');
 export const desktopRuntimeDir = join(runtime, 'desktop-runtime');
 
@@ -62,6 +64,26 @@ function activeSessions(stored, now) {
 export function countRunningHookSessions(stored, now = Date.now()) {
   return activeSessions(stored, now).filter(([, state]) =>
     state.updatedAt <= now && leasedWork(state, now)).length;
+}
+
+// Both members must be active root conversations, with a known model and a real turn lease.
+export function readParallelDuet(conversationId, now = Date.now(), path = hookStatePath) {
+  const families = { gemini: [], claude: [] };
+  for (const [id, state] of activeSessions(readJson(path), now)) {
+    if (!id || state.conversationId !== id || state.mainConversation !== true || state.updatedAt > now ||
+        typeof state.turnId !== 'string' || !state.turnId || !leasedWork(state, now)) continue;
+    const { id: family, reason } = resolveCharacter({}, { status: 'value', slug: state.modelSlug, source: 'hook' });
+    if (reason === 'hook') families[family].push([id, state.turnId, state.appDataDir]);
+  }
+  const pairs = [];
+  for (const [geminiId, geminiTurn, geminiHost] of families.gemini) {
+    for (const [claudeId, claudeTurn, claudeHost] of families.claude) {
+      if (geminiHost && claudeHost && geminiHost !== claudeHost) continue;
+      pairs.push([JSON.stringify([geminiId, geminiTurn, claudeId, claudeTurn]),
+        conversationId === geminiId || conversationId === claudeId]);
+    }
+  }
+  return pairs.length ? JSON.stringify(pairs.sort(([a], [b]) => a.localeCompare(b))) : undefined;
 }
 
 export function readHookState(path = hookStatePath, activePath, now = Date.now(), requestedId) {
@@ -117,8 +139,8 @@ export const weeklyQuotaDefaults = {
 };
 const booleanDefaults = {
   showPet: true, showQuotaRing: true, showContextRing: true,
-  sfxEnabled: false, showBubble: true, quietBubbles: true, alwaysOnTop: true, showDockIcon: false,
-  showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: true, checkUpdates: true, autoMode: true,
+  sfxEnabled: false, showBubble: true, quietBubbles: true, alwaysOnTop: process.platform !== 'darwin', showDockIcon: false,
+  showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: true, showAllModelQuotas: false, checkUpdates: true, autoMode: true,
   ignoreReducedMotion: false, autoStartDesktop: false
 };
 const pinnableActions = new Set(JSON.parse(readFileSync(new URL('../sidecars/gemini_chan/actions.json', import.meta.url), 'utf8'))
@@ -126,11 +148,17 @@ const pinnableActions = new Set(JSON.parse(readFileSync(new URL('../sidecars/gem
 const validators = {
   ...Object.fromEntries(Object.keys(booleanDefaults).map(key => [key, value => typeof value === 'boolean'])),
   ...Object.fromEntries(positionKeys.map(key => [key, value => value === null || isPoint(value)])),
+  apiProvider: value => ['auto', 'gemini', 'claude'].includes(value),
+  apiPeriod: value => value === 'weekly' || value === '5h',
+  sidebarPalette: value => ['google', 'native', 'aurora', 'sakura'].includes(value),
   language: value => Object.hasOwn(languages, value),
   side: isDesktopSide,
   scale: value => desktopScales.includes(value),
   quotaSelection: isQuotaSelection,
   skin: isSkinSelection,
+  claudeSkin: isSkinSelection,
+  characterMode: isCharacterMode,
+  defaultCharacter: isCharacterId,
   pinned: value => value === null || pinnableActions.has(value),
   contextRingMode: value => value === 'percent' || value === 'tokens',
   quotaRingDisplay: isRingDisplay,
@@ -222,6 +250,7 @@ function normalizeConfig(data) {
   const savedMask = data?.lastActiveDesktopMask;
   return {
     ...visibility,
+    autoMode: data?.pinned === 'low_quota' && data.autoMode === false ? true : visibility.autoMode,
     quotaRingDisplay: normalizeRingDisplay(data?.quotaRingDisplay, visibility.showQuotaRing),
     contextRingDisplay: normalizeRingDisplay(data?.contextRingDisplay, visibility.showContextRing),
     ...Object.fromEntries(positionKeys.map(key => [key, isPoint(data?.[key])
@@ -230,9 +259,15 @@ function normalizeConfig(data) {
     lastActiveDesktopMask: mask || (Number.isInteger(savedMask) && savedMask > 0 && savedMask <= allDesktopItems
       ? savedMask : allDesktopItems),
     language: normalizeLanguage(data?.language),
+    apiProvider: validators.apiProvider(data?.apiProvider) ? data.apiProvider : 'auto',
+    apiPeriod: validators.apiPeriod(data?.apiPeriod) ? data.apiPeriod : 'weekly',
+    sidebarPalette: validators.sidebarPalette(data?.sidebarPalette) ? data.sidebarPalette : 'google',
     side: isDesktopSide(data?.side) ? data.side : 'left',
     scale: validators.scale(data?.scale) ? data.scale : 1,
     skin: isSkinSelection(data?.skin) ? data.skin : 'auto',
+    claudeSkin: isSkinSelection(data?.claudeSkin) ? data.claudeSkin : 'auto',
+    characterMode: isCharacterMode(data?.characterMode) ? data.characterMode : 'auto',
+    defaultCharacter: isCharacterId(data?.defaultCharacter) ? data.defaultCharacter : 'gemini',
     quotaSelection: isQuotaSelection(data?.quotaSelection) ? data.quotaSelection : 'gemini:5h',
     contextRingMode: validators.contextRingMode(data?.contextRingMode) ? data.contextRingMode : 'percent',
     edgeInset: validators.edgeInset(data?.edgeInset) ? data.edgeInset : 0,
@@ -267,45 +302,33 @@ function migrateConfig(path, legacyDesktop, stored) {
   });
 }
 
-function isWindowsPlatform() {
-  return process.platform === 'win32' || process.env.OS === 'Windows_NT';
+function sameLock(lock, token) {
+  const current = lstatSync(lock, { throwIfNoEntry: false });
+  if (!current?.isFile() || current.nlink !== 1) return false;
+  try { return readFileSync(lock, 'utf8') === token; }
+  catch { return false; }
 }
 
 function isWindowsLockContention(error) {
-  return isWindowsPlatform() && ['EACCES', 'EPERM', 'EBUSY'].includes(error.code);
-}
-
-function unlinkOwnedLock(lock, ownerToken) {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      if (readFileSync(lock, 'utf8') === ownerToken) unlinkSync(lock);
-      return;
-    } catch (error) {
-      if (error.code === 'ENOENT') return;
-      if (!isWindowsLockContention(error) || attempt >= 7) throw error;
-      Atomics.wait(lockWait, 0, 0, 5 * (attempt + 1));
-    }
-  }
+  return process.platform === 'win32' && ['EACCES', 'EPERM', 'EBUSY'].includes(error.code);
 }
 
 function reclaimLock(lock) {
   try {
-    const owner = statSync(lock);
-    const content = readFileSync(lock, 'utf8');
-    const [pid, writtenAt] = content.split(':').map(Number);
+    const current = lstatSync(lock, { throwIfNoEntry: false });
+    if (!current?.isFile() || current.nlink !== 1) return;
+    const token = readFileSync(lock, 'utf8');
+    const [pidValue, writtenAtValue] = token.split(':');
+    const pid = Number(pidValue);
+    const writtenAt = Number(writtenAtValue);
     let stale = false;
     if (Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff) {
       try { process.kill(pid, 0); }
-      catch (error) {
-        // Windows does not consistently support signal 0 for the current process.
-        stale = error.code === 'ESRCH' && !(isWindowsPlatform() && pid === process.pid);
-      }
+      catch (error) { stale = error.code === 'ESRCH'; }
     } else {
-      stale = Date.now() - (Number.isFinite(writtenAt) && writtenAt > 0 ? writtenAt : owner.mtimeMs) > 2000;
+      stale = Date.now() - (Number.isFinite(writtenAt) && writtenAt > 0 ? writtenAt : current.mtimeMs) > 2000;
     }
-    // Compare the complete owner token before unlinking; Windows file IDs from
-    // path stats and open handles are not consistent across all filesystems.
-    if (stale && readFileSync(lock, 'utf8') === content) unlinkSync(lock);
+    if (stale && sameLock(lock, token)) unlinkSync(lock);
   } catch (error) {
     if (error.code !== 'ENOENT' && !isWindowsLockContention(error)) throw error;
   }
@@ -328,14 +351,18 @@ export function withFileLock(path, write) {
       Atomics.wait(lockWait, 0, 0, Math.min(5, remaining));
     }
   }
-  let ownerToken;
+  let token;
   try {
-    ownerToken = process.pid + ':' + Date.now() + ':' + (++writeSequence);
-    writeFileSync(fd, ownerToken);
+    token = process.pid + ':' + Date.now() + ':' + process.hrtime.bigint();
+    writeFileSync(fd, token);
     return write();
   } finally {
     closeSync(fd);
-    if (ownerToken) unlinkOwnedLock(lock, ownerToken);
+    try {
+      if (token && sameLock(lock, token)) unlinkSync(lock);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
   }
 }
 
@@ -560,17 +587,21 @@ export function writeContextSnapshot({ context, appDataDir, activity }, path = c
 
 let writeSequence = 0;
 
-export function readRegularText(path) {
+function sameFileIdentity(left, right, platform = process.platform) {
+  if (left.dev === right.dev && left.ino === right.ino) return true;
+  if (!(platform === 'win32' || process.env.OS === 'Windows_NT' || sep === '\\')) return false;
+  const sameTime = (a, b) => a === b || !a || !b || Math.abs(a - b) < 1;
+  return left.size === right.size && sameTime(left.mtimeMs, right.mtimeMs) &&
+    sameTime(left.ctimeMs, right.ctimeMs) && sameTime(left.birthtimeMs, right.birthtimeMs);
+}
+
+export function readRegularText(path, platform = process.platform) {
   const entry = lstatSync(path);
   if (!entry.isFile()) throw new Error('Expected a regular file');
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const opened = fstatSync(fd);
-    const sameIdentity = opened.dev === entry.dev && opened.ino === entry.ino;
-    const sameWindowsMetadata = isWindowsPlatform() && opened.size === entry.size &&
-      opened.mtimeMs === entry.mtimeMs && opened.ctimeMs === entry.ctimeMs &&
-      opened.birthtimeMs === entry.birthtimeMs;
-    if (!opened.isFile() || (!sameIdentity && !sameWindowsMetadata)) {
+    if (!opened.isFile() || !sameFileIdentity(opened, entry, platform)) {
       throw new Error('File changed while opening');
     }
     return readFileSync(fd, 'utf8');

@@ -1,16 +1,20 @@
 import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, sep } from 'node:path';
 import { inspect } from 'node:util';
 
 const maxBytes = 512 * 1024;
 const statOptions = { bigint: true, throwIfNoEntry: false };
 
 function sameFile(opened, entry, platform) {
-  if (!opened.isFile() || !entry?.isFile() || opened.nlink !== 1n || entry.nlink !== 1n) return false;
+  if (!opened.isFile() || !entry?.isFile()) return false;
+  const windows = platform === 'win32' || process.env.OS === 'Windows_NT' || sep === '\\';
+  const singleLink = stat => stat.nlink === 1n || (windows && stat.nlink === 0n);
+  if (!singleLink(opened) || !singleLink(entry)) return false;
   if (opened.dev === entry.dev && opened.ino === entry.ino) return true;
-  return platform === 'win32' && opened.size === entry.size &&
-    opened.mtimeNs === entry.mtimeNs && opened.ctimeNs === entry.ctimeNs &&
-    opened.birthtimeNs === entry.birthtimeNs;
+  if (!windows) return false;
+  const sameTime = (a, b) => a === b || !a || !b || Math.abs(Number(a - b)) < 1;
+  return opened.size === entry.size && sameTime(opened.mtimeMs, entry.mtimeMs) &&
+    sameTime(opened.ctimeMs, entry.ctimeMs) && sameTime(opened.birthtimeMs, entry.birthtimeMs);
 }
 
 export function createLogger(path, platform = process.platform) {

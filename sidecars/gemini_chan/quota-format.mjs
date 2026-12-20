@@ -1,4 +1,5 @@
 import { normalizeLanguage, t } from './i18n.mjs';
+import { lowQuotaThreshold } from './quota.mjs';
 
 const weeklyDurationMs = 7 * 86400 * 1000;
 const weeklyCalendarOrder = [1, 2, 3, 4, 5, 6, 0];
@@ -79,8 +80,8 @@ export function renderQuotaMeter(row, fraction, { segments, expected }, { guide,
   }
   const fill = row.querySelector('.fill');
   fill.style.width = (fraction ?? 0) * 100 + '%';
-  fill.classList.toggle('low', fraction !== null && fraction < 0.2);
-  fill.classList.toggle('medium', fraction >= 0.2 && fraction <= 0.5);
+  fill.classList.toggle('low', fraction !== null && fraction < lowQuotaThreshold);
+  fill.classList.toggle('medium', fraction >= lowQuotaThreshold && fraction <= 0.5);
   const marker = row.querySelector('.quota-guide');
   marker.hidden = !(expected > 0 && expected < 1);
   marker.title = guide;
@@ -109,10 +110,10 @@ export function formatCountdown(resetTime, now = Date.now(), language = 'en') {
   const minutes = Math.floor(remaining / 60_000);
   const hours = Math.floor(minutes / 60);
   const days = Math.floor(hours / 24);
-  const units = { en: ['d', 'h', 'm'], zh: [' 天', ' 小时', ' 分钟'], 'zh-TW': [' 天', ' 小時', ' 分鐘'], ja: ['日', '時間', '分'], th: [' วัน', ' ชม.', ' นาที'] }[language] ?? ['d', 'h', 'm'];
+  const units = { en: ['d', 'h', 'm'], zh: [' 天', ' 小时', ' 分钟'], 'zh-TW': [' 天', ' 小時', ' 分鐘'], ja: ['日', '時間', '分'] }[language];
   const separator = language === 'ja' ? '' : ' ';
   const parts = days ? [days + units[0], hours % 24 + units[1]]
     : [...(hours ? [hours + units[1]] : []), minutes % 60 + units[2]];
-  const short = { en: '<1m', zh: '不到 1 分钟', 'zh-TW': '不到 1 分鐘', ja: '1分未満', th: 'น้อยกว่า 1 นาที' }[language] ?? '<1m';
+  const short = { en: '<1m', zh: '不到 1 分钟', 'zh-TW': '不到 1 分鐘', ja: '1分未満' }[language];
   return t(language, 'Resets in {time}', { time: minutes ? parts.join(separator) : short });
 }

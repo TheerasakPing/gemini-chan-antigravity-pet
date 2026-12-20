@@ -38,7 +38,14 @@ Upstream changes should be integrated without blindly accepting either side of a
 
 ## Version policy
 
-package.json and plugin.json retain the version numbers from our fork's main branch during automated sync. Upstream version bumps do not silently change our product version. Bump our version deliberately when preparing our own release.
+package.json, plugin.json, desktop/package.json, and desktop/package-lock.json must stay aligned. This sync deliberately adopts `2.0.0` to match the upstream v2.0.0 feature baseline. Future upstream version bumps do not silently change our product version; bump the fork deliberately when preparing a release.
+
+
+## Current integration baseline
+
+- Integrated upstream commit: `065e498` (2026-12-20).
+- Fork version: `2.0.0`.
+- Fork-only behavior retained: account fingerprint isolation, five-minute quota refresh, Thai localization, Windows validation and installer support, including Node 22-compatible skin-file, config-read, log-rotation and atomic-lock identity checks.
 
 ## Manual sync
 

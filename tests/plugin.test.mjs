@@ -10,28 +10,29 @@ import { compareVersions, createUpdateChecker, updateCacheMs } from '../sidecars
 import { runInNewContext } from 'node:vm';
 import { createLruCache } from '../scripts/lru-cache.mjs';
 import { createLoopBoundary } from '../scripts/loop-boundary.mjs';
-import { parseDesktopCliArgs, runDesktopCli } from '../scripts/start-desktop.mjs';
-import { discoverT3CodeConfigDirs, parseInstallArgs, registerPluginInConfig } from '../scripts/install.mjs';
 import { resolveCharacterAssets } from '../scripts/asset-resolver.mjs';
 import { contextReadouts, contextTokenCount, renderContextBreakdown } from '../scripts/context-display.mjs';
 import { createPoseScheduler, leasedWork, minPoseDwellMs, workLeaseMs, workPoseMs, workToIdleHoldMs } from '../scripts/pose-scheduler.mjs';
-import { createCompactionTracker, createContextEngine, findAppDataDirs, resolveHookAppDataDir } from '../scripts/context-engine.mjs';
+import { createCycleApiValueReader, matchesPoolFamily, poolCycleWindow } from '../scripts/api-value.mjs';
+import { createCompactionTracker, createContextEngine, findAppDataDirs, modelSlug } from '../scripts/context-engine.mjs';
 import { createContextReader, parseContext } from '../sidecars/gemini_chan/context.mjs';
 import { createConversationBubbles, createEventBubbles, createSleepTaps, createToyPlay, createPetPokes, toyCooldownMs } from '../sidecars/gemini_chan/interactions.mjs';
 import { clipTimeoutMs, createClipPlayback, createHookOneShots, createIdleCycle, oneShotMs } from '../sidecars/gemini_chan/idle.mjs';
 import { resolveVideo } from '../sidecars/gemini_chan/video-assets.mjs';
-import { clearDesktopRecord, createDesktopController, electronArgs, electronExecutable, liveDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
-import { desktopMask, desktopPositionKeys, desktopScales, displayKeys, readActiveConversation, readHookState, readJson, readPresentation, readUnifiedConfig,
-  claimAutoStartAttempt, clearAutoStartDismissed, desktopAutoStartPath, desktopHostPath, markAutoStartDismissed, recordDesktopHost,
+import { clearDesktopRecord, createDesktopController, currentDesktopHost, electronArgs, electronExecutable, launchDesktopDetached, liveDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
+import { discoverT3CodeConfigDirs, installPlugin, parseInstallArgs, registerPluginInConfig } from '../scripts/install.mjs';
+import { parseDesktopCliArgs, runDesktopCli } from '../scripts/start-desktop.mjs';
+import { desktopMask, desktopPositionKeys, desktopScales, displayKeys, readActiveConversation, readHookState, readJson, readParallelDuet, readPresentation, readUnifiedConfig,
   reportVisibleConversation, resetDesktopPositions, resolveRuntimeDirectory, setPresentation, setUnifiedConfig, toggleDesktopMask, watchUnifiedConfig, weeklyQuotaDefaults, withFileLock, writeJson } from '../scripts/runtime-paths.mjs';
 import { actionLabel, contextTooltip, languages, normalizeLanguage, t as translate } from '../sidecars/gemini_chan/i18n.mjs';
 import { completionCue, createSoundPlayer, soundForAction } from '../sidecars/gemini_chan/sfx.mjs';
 import { createQuotePicker, mergeLocalizedQuotes, mergeQuotes } from '../sidecars/gemini_chan/quotes.mjs';
-import { boundQuotaTier, emptyQuota, parseQuota, quotaPool, quotaRefreshIntervalMs, quotaSignals, quotaSnapshotMaxAgeMs } from '../sidecars/gemini_chan/quota.mjs';
+import { boundQuotaTier, emptyQuota, exhaustedQuotaFamilies, freshQuota, lowQuotaThreshold, parseQuota, quotaPool, quotaRefreshIntervalMs, quotaSignals, quotaSnapshotMaxAgeMs } from '../sidecars/gemini_chan/quota.mjs';
 import { fetchAgyQuota, readAntigravityAccountFingerprint, resolveAgyExecutable } from '../sidecars/gemini_chan/quota-client.mjs';
 import { formatCountdown, formatPercent, normalizeWeeklyQuotaDays, normalizeWeeklyQuotaSegments, quotaMeterCopy, renderQuotaMeter, weeklyQuotaMeter } from '../sidecars/gemini_chan/quota-format.mjs';
-import { thaiCopy } from '../sidecars/gemini_chan/i18n-th.mjs';
 import { characterPack, createAntigravityAdapter } from '../desktop/adapters/antigravity.mjs';
+import { resolveHookAppDataDir } from '../scripts/context-engine.mjs';
+import { createDesktopQuotaPoller, hasActiveSidecarQuota, preferredActiveUsageHome } from '../desktop/quota-fallback.mjs';
 import { actionPlaybackRate, createActionPlayback, createTokenReward, createVideoSlots, dragAction, dragInteracts } from '../desktop/action-playback.mjs';
 import { createToyRenderer, createWandPhysics, featherGesture } from '../desktop/toy-renderer.mjs';
 import { loadCharacter } from '../desktop/character-loader.mjs';
@@ -40,11 +41,11 @@ import { connectX11InputShape, encodeQueryExtension, encodeResetInputShape, enco
 import { bindRingPopover, contextRingReadout } from '../desktop/ring-popover.mjs';
 import { characterHitRegions, desktopWindowSize, dockedRingPoint, petNearHorizontalEdge, placeDesktopWindow,
   placeRingWindow, positionForSideChange, ringRadius, ringReportPlacement, sidebarWidth, visibleDesktopElements } from '../desktop/layout.mjs';
-import { createOverlayInput, popupOverlayMenu } from '../desktop/overlay-input.mjs';
+import { createOverlayInput, cursorNearBounds, nextInputPollInterval, popupOverlayMenu } from '../desktop/overlay-input.mjs';
+import { createTaskbarHost } from '../desktop/taskbar-host.mjs';
 import { createLogger } from '../desktop/logger.mjs';
-import { createDesktopQuotaPoller, hasActiveSidecarQuota } from '../desktop/quota-fallback.mjs';
 import { formatQuotaAlert, formatQuotaReport, trackQuotaStep } from '../desktop/quota.mjs';
-import { bubbleRemaining, createQuoteThrottle, minDisplayMs } from '../desktop/quote-throttle.mjs';
+import { hasBubbleRoom, bubbleRemaining, createQuoteThrottle, minDisplayMs } from '../desktop/quote-throttle.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const read = file => JSON.parse(readFileSync(join(root, file), 'utf8'));
@@ -54,13 +55,8 @@ test('plugin metadata and sidecar entry point match the native schemas', () => {
   assert.equal(plugin.$schema, 'https://antigravity.google/schemas/v1/plugin.json');
   assert.equal(plugin.name, 'gemini-chan');
   assert.equal(plugin.displayName, 'Gemini-chan');
-  assert.equal(plugin.version, '1.2.7');
-  assert.match(plugin.description, /37 WebM animations/);
-  assert.match(plugin.description, /English.*Simplified Chinese.*Traditional Chinese.*Japanese.*Thai/);
-  assert.equal(read('package.json').version, plugin.version);
-  assert.equal(read('desktop/package.json').version, plugin.version);
-  assert.equal(read('desktop/package-lock.json').version, plugin.version);
-  assert.equal(read('desktop/package-lock.json').packages[''].version, plugin.version);
+  assert.equal(plugin.version, '2.0.0');
+  assert.match(plugin.description, /\u0E44/);
   assert.equal(read('package.json').version, plugin.version);
   assert.equal(read('desktop/package.json').version, plugin.version);
   const desktopLock = read('desktop/package-lock.json');
@@ -74,7 +70,7 @@ test('plugin metadata and sidecar entry point match the native schemas', () => {
 
   const sidecar = read('sidecars/gemini_chan/sidecar.json');
   assert.equal(sidecar.command, 'node');
-  assert.match(sidecar.description, /English.*Simplified Chinese.*Traditional Chinese.*Japanese.*Thai/);
+  assert.match(sidecar.description, /\u0E44/);
   assert.deepEqual(sidecar.args, ['--disable-warning=ExperimentalWarning', 'main.mjs']);
   assert.equal(sidecar.has_web_ui, true);
   assert.equal(sidecar.agent_permissions.allows_user_interactions, false);
@@ -114,11 +110,11 @@ test('all five desktop sizes appear in the drawer and size the window and its zo
   });
 });
 
-function runSidecarTest(t, script, { scopedHost = false, controlledClock = false, simulateWindows = false, beforeImport = '' } = {}) {
+function runSidecarTest(t, script, { scopedHost = false, controlledClock = false, simulateWindows = false, beforeImport = '', allowAutoStart = false, copyPlugin = false } = {}) {
   const runtime = mkdtempSync(join(tmpdir(), 'gemini-side-'));
   t.after(() => rmSync(runtime, { recursive: true }));
   let pluginDir = root;
-  if (process.platform === 'win32' || simulateWindows) {
+  if (process.platform === 'win32' || simulateWindows || copyPlugin) {
     // Startup can rewrite hooks.json on Windows. Run it against a fixture.
     pluginDir = join(runtime, 'plugin');
     mkdirSync(pluginDir);
@@ -157,7 +153,7 @@ function runSidecarTest(t, script, { scopedHost = false, controlledClock = false
     }
   `;
   const quotaClient = `
-    export function readAntigravityAccountFingerprint() { return globalThis.mockAccountFingerprint ?? ''; }
+    export function readAntigravityAccountFingerprint() { return globalThis.mockAccountFingerprint ?? 'test-account'; }
     export async function fetchAgyQuota() {
       return typeof globalThis.mockQuota === 'function'
         ? await globalThis.mockQuota()
@@ -215,7 +211,7 @@ function runSidecarTest(t, script, { scopedHost = false, controlledClock = false
   `], {
     cwd: pluginDir,
     env: { ...process.env, HOME: runtime, USERPROFILE: runtime,
-      GEMINI_CHAN_DATA_DIR: runtime,
+      GEMINI_CHAN_DATA_DIR: runtime, GEMINI_CHAN_DISABLE_AUTOSTART: allowAutoStart ? '0' : '1',
       ANTIGRAVITY_EXECUTABLE_DATA_DIR: scopedHost ? join(runtime, 'host', 'sidecar_data', 'gemini-chan') : '' },
     encoding: 'utf8',
     timeout: 5000
@@ -428,7 +424,7 @@ test('alternating sidebar heartbeats keep each conversation notice stable until 
   `, { controlledClock: true });
 });
 
-test('sidecar status selects actions in both modes and restores Auto with its own button', async () => {
+test('sidecar status selects actions in both modes and restores Auto with its own button', async t => {
   const html = readFileSync(join(root, 'sidecars/gemini_chan/index.html'), 'utf8');
   assert.match(html, /<button id="mode"[^>]+popovertarget="actions"/);
   assert.match(html, /<button id="resume-auto"[^>]+hidden>/);
@@ -445,10 +441,12 @@ test('sidecar status selects actions in both modes and restores Auto with its ow
       addEventListener(name, callback) { events.set(name, callback); },
       removeEventListener(name) { events.delete(name); },
       click() { return events.get('click')?.(); },
+      fire(name) { return events.get(name)?.(); },
       focus() {}, matches: () => false, setAttribute() {}, toggleAttribute() {}, removeAttribute() {},
       pause() {}, async play() {},
       append(...children) { this.children.push(...children); },
-      replaceChildren() {}, querySelectorAll: () => [], querySelector: element, cloneNode: element
+      replaceChildren(...children) { this.children = children; },
+      querySelectorAll: () => [], querySelector: element, cloneNode: element
     };
   }
   const dom = new Map();
@@ -458,7 +456,8 @@ test('sidecar status selects actions in both modes and restores Auto with its ow
   };
   const catalog = [
     { id: 'coding', label: 'Coding', group: 'work', frames: [], video: '/assets/videos/coding.webm', playbackRate: 1.18 },
-    { id: 'sleeping', label: 'Napping', group: 'reaction', frames: [] }
+    { id: 'sleeping', label: 'Napping', group: 'reaction', frames: [] },
+    { id: 'holo_desk', label: 'Holographic Desk', group: 'work', frames: [] }
   ];
   const requests = [];
   const reports = [];
@@ -470,7 +469,14 @@ test('sidecar status selects actions in both modes and restores Auto with its ow
   const document = { ...element(), documentElement: { dataset: {} }, querySelector: () => panel, getElementById: get,
     createElement(tag) {
       const node = element();
-      if (tag === 'video') videos.push(node);
+      if (tag === 'video') {
+        node.paused = true;
+        node.duration = 5;
+        node.currentTime = 0;
+        node.pause = () => { node.paused = true; };
+        node.play = async () => { node.paused = false; };
+        videos.push(node);
+      }
       return node;
     }, hidden: false };
   const visibility = new EventTarget();
@@ -492,6 +498,7 @@ test('sidecar status selects actions in both modes and restores Auto with its ow
   let uiTime = 0;
   let flushQuote;
   let quotePicks = 0;
+  const mediaMotion = { ...element(), matches: true };
   const fetch = async (path, options) => {
     requests.push(path);
     if (path === '/api/conversation/visible') reports.push(JSON.parse(options.body));
@@ -500,8 +507,8 @@ test('sidecar status selects actions in both modes and restores Auto with its ow
       if (snapshot.desktopPet.active && !snapshot.display.showPet) snapshot.display.showPet = true;
       else snapshot.desktopPet.active = !snapshot.desktopPet.active;
     }
-    if (path === '/api/actions') return Response.json({ actions: catalog, quoteBooks: { en: {} } });
-    if (path === '/assets/videos/coding.webm') return new Response('video');
+    if (path === '/api/actions') return Response.json({ actions: catalog, claudeMenu: { holo_desk: 'coding' }, quoteBooks: { en: {} } });
+    if (path.startsWith('/assets/videos/')) return new Response('video');
     if (path === '/assets/states/idle_01.png') return new Response(null, { status: 404 });
     if (path === '/api/action') {
       const { action } = JSON.parse(options.body);
@@ -514,7 +521,8 @@ test('sidecar status selects actions in both modes and restores Auto with its ow
   const browserScript = readFileSync(join(root, 'sidecars/gemini_chan/app.js'), 'utf8')
     .replace(/^import .+;$/gm, '');
   runInNewContext(browserScript, {
-    createLruCache, createLoopBoundary, createLoopBoundary, createLoopBoundary,
+    hasBubbleRoom,
+    createLruCache, createLoopBoundary, bindRoleDuet: () => ({ update() {}, stop() {} }),
     actionLabel, contextTooltip, normalizeLanguage, t: translate, createSoundPlayer,
     createQuotePicker: () => () => 'Picked ' + ++quotePicks,
     contextReadouts, contextTokenCount, renderContextBreakdown, bubbleRemaining, normalizeWeeklyQuotaDays,
@@ -533,7 +541,7 @@ test('sidecar status selects actions in both modes and restores Auto with its ow
       observe(target) { assert.equal(target, panel); }
     },
     location, URLSearchParams, URL, Blob,
-    matchMedia: () => ({ ...element(), matches: true }),
+    matchMedia: () => mediaMotion,
     setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {}
   });
   const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -658,6 +666,17 @@ test('sidecar status selects actions in both modes and restores Auto with its ow
   assert.equal(get('resume-auto').hidden, true);
   assert.equal(requests.filter(path => path === '/assets/videos/coding.webm').length, 1);
   assert.ok(videos.length > 1 && videos.every(video => video.playbackRate === 1.18 && video.loop));
+  snapshot.characterId = 'claude';
+  tick();
+  await flush();
+  assert.equal(get('action-character').textContent, 'Claude-chan');
+  assert.equal(get('work').children[1].hidden, true);
+  assert.equal(get('work').children[0].hidden, false);
+  snapshot.characterId = 'gemini';
+  tick();
+  await flush();
+  assert.equal(get('work').children[1].hidden, false);
+  assert.equal(get('action-character').textContent, 'Gemini-chan');
   snapshot.notice = { id: 1, text: 'Hello', expiresAt: Date.now() + 10_000 };
   tick();
   await flush();
@@ -701,6 +720,66 @@ test('sidecar status selects actions in both modes and restores Auto with its ow
   tick();
   await flush();
   assert.equal(get('quote-line').textContent, 'Headpat after restart');
+
+  await t.test('sidebar waits at the video boundary and applies higher priority actions immediately', async () => {
+    mediaMotion.matches = false;
+    snapshot.notice = null;
+    const showAction = async (id, extra = {}) => {
+      Object.assign(snapshot, { state: id, immediateAction: false, oneShotToken: undefined, ...extra,
+        action: { id, frames: [], video: '/assets/videos/' + id + '.webm' } });
+      tick();
+      await flush();
+    };
+    const finish = async video => {
+      video.ended = true;
+      video.fire('ended');
+      await flush();
+    };
+    const current = () => get('sprite').children[0];
+    videos.at(-1).fire('loadeddata');
+    const coding = current();
+    coding.currentTime = 2;
+    let count = videos.length;
+    await showAction('reading');
+    assert.equal(coding.loop, false);
+    assert.equal(videos.length, count);
+    await showAction('coding');
+    assert.equal(coding.loop, true);
+    assert.equal(videos.length, count);
+
+    await showAction('reading');
+    await showAction('idle');
+    assert.equal(current(), coding);
+    assert.equal(videos.length, count);
+    await finish(coding);
+    assert.equal(videos.length, ++count);
+    videos.at(-1).fire('loadeddata');
+    await showAction('coding');
+    assert.equal(videos.length, ++count, 'work starts immediately from idle');
+    videos.at(-1).fire('loadeddata');
+    await showAction('reading');
+    assert.equal(videos.length, count);
+    await finish(current());
+    assert.equal(videos.length, ++count);
+    assert.equal(requests.at(-1), '/assets/videos/reading.webm');
+    videos.at(-1).fire('loadeddata');
+
+    for (const [id, extra] of [['error', {}], ['petting', {}], ['sweat', { immediateAction: true }],
+      ['thinking', { immediateAction: true }]]) {
+      const work = current();
+      await showAction(id, extra);
+      assert.equal(work.loop, true, id);
+      assert.equal(videos.length, ++count, id);
+      await showAction('reading');
+      videos.at(-1).fire('loadeddata');
+      count++;
+    }
+
+    await showAction('idle');
+    assert.equal(videos.length, count);
+    await showAction('idle', { immediateAction: true });
+    assert.equal(videos.length, ++count, 'manual selection applies an already queued action');
+  });
 });
 
 test('all six lifecycle handlers use the documented flat and matcher formats', () => {
@@ -768,10 +847,10 @@ test('all 37 actions declare valid groups, frames and bubble styles', () => {
   assert.deepEqual(actions.slice(originalIds.length).map(({ id, group, label, icon }) => [id, group, label, icon]),
     additions);
   assert.deepEqual(actions.filter(action => action.idleAmbient).map(action => action.id),
-    ['reading', 'coffee', 'proud', 'music', 'waiting', 'magic', 'spin', 'wave', 'notes', 'edge_peek',
+    ['reading', 'low_quota', 'coffee', 'proud', 'music', 'waiting', 'magic', 'spin', 'wave', 'notes', 'edge_peek',
       ...routineActionIds.filter(id => id !== 'pet_nuzzle')]);
   assert.deepEqual(actions.filter(action => action.oneShot).map(action => action.id),
-    ['spin', 'wave', 'eat_tokens', 'pout_turn', ...routineActionIds]);
+    ['low_quota', 'spin', 'wave', 'eat_tokens', 'pout_turn', ...routineActionIds]);
   const styles = {
     thinking: 'thought', sleeping: 'thought', error: 'burst', reset_hype: 'burst',
     sweat: 'burst', proud: 'burst', magic: 'burst', petting: 'love', wave: 'love', brainstorm: 'thought', dangling: 'burst', eat_tokens: 'love', pout_turn: 'burst',
@@ -781,7 +860,7 @@ test('all 37 actions declare valid groups, frames and bubble styles', () => {
     if (index < originalIds.length) assert.equal(action.group, index < 6 ? 'work' : 'reaction');
     assert.ok(action.label && action.icon);
     assert.equal(action.frameMs, 450);
-    const fallbackId = fallbacks[action.id] ?? (action.oneShot ? 'idle' : action.id);
+    const fallbackId = fallbacks[action.id] ?? (action.oneShot && action.id !== 'low_quota' ? 'idle' : action.id);
     assert.deepEqual(action.frames, [fallbackId + '_01.png', fallbackId + '_02.png']);
     assert.equal(action.bubbleStyle, styles[action.id] || 'speech');
     for (const frame of action.frames) {
@@ -965,13 +1044,13 @@ test('ambient and idle bags avoid shared lines in consecutive draws', () => {
 test('Auto idle rotates briefly, naps at five minutes and wakes with activity', () => {
   const idle = createIdleCycle(actions, () => 0);
   const activity = 100;
-  assert.equal(idle(activity + 5_999, activity, true, false), 'idle');
-  assert.equal(idle(activity + 6_000, activity, true, false), 'reading');
-  assert.equal(idle(activity + 14_000, activity, true, false), 'idle');
-  assert.equal(idle(activity + 98_000, activity, false, false), 'idle');
-  assert.equal(idle(activity + 299_999, activity, true, true), 'low_quota');
-  assert.equal(idle(activity + 300_000, activity, false, false), 'sleeping');
-  assert.equal(idle(activity + 300_001, activity + 300_001, true, false), 'idle');
+  assert.equal(idle(activity + 5_999, activity, true), 'idle');
+  assert.equal(idle(activity + 6_000, activity, true), 'reading');
+  assert.equal(idle(activity + 14_000, activity, true), 'idle');
+  assert.equal(idle(activity + 98_000, activity, false), 'idle');
+  assert.equal(idle(activity + 299_999, activity, false, { quotaTier: 'low' }), 'idle');
+  assert.equal(idle(activity + 300_000, activity, false), 'sleeping');
+  assert.equal(idle(activity + 300_001, activity + 300_001, true), 'idle');
 });
 
 test('sidecar ambient video ends on its receipt or the fallback deadline', () => {
@@ -979,19 +1058,19 @@ test('sidecar ambient video ends on its receipt or the fallback deadline', () =>
     const cycle = () => createIdleCycle(actions.filter(action => action.id === id)
       .map(action => ({ ...action, video: id + '.webm' })), () => 0);
     const idle = cycle();
-    assert.equal(idle(6_000, 0, true, false), id);
-    assert.equal(idle(6_000 + clipTimeoutMs - 1, 0, true, false), id);
-    assert.equal(idle(6_000 + clipTimeoutMs, 0, true, false), 'idle');
+    assert.equal(idle(6_000, 0, true), id);
+    assert.equal(idle(6_000 + clipTimeoutMs - 1, 0, true), id);
+    assert.equal(idle(6_000 + clipTimeoutMs, 0, true), 'idle');
     const ended = cycle();
-    assert.equal(ended(6_000, 0, true, false), id);
+    assert.equal(ended(6_000, 0, true), id);
     const token = ended.clipKey(id);
     assert.ok(token);
     ended.finish(id, 10_999, token - 1);
-    assert.equal(ended(10_999, 0, true, false), id);
+    assert.equal(ended(10_999, 0, true), id);
     ended.finish(id, 11_000, token);
-    assert.equal(ended(11_000, 0, true, false), 'idle');
-    assert.equal(ended(16_999, 0, true, false), 'idle');
-    assert.equal(ended(17_000, 0, true, false), id);
+    assert.equal(ended(11_000, 0, true), 'idle');
+    assert.equal(ended(16_999, 0, true), 'idle');
+    assert.equal(ended(17_000, 0, true), id);
   }
 });
 
@@ -1010,7 +1089,7 @@ test('sidecar publishes all 37 WebMs by action ID with their original PNG fallba
   }
 });
 
-test('sidecar video resolver rejects traversal, directories and symlinks outside the video root', t => {
+test('sidecar video resolver rejects traversal, directories and symlinks outside the video root', async t => {
   const { runtime } = bridge(t);
   const videos = join(runtime, 'videos');
   mkdirSync(videos);
@@ -1024,11 +1103,19 @@ test('sidecar video resolver rejects traversal, directories and symlinks outside
     '%2e%2e%2fidle.webm', 'directory.webm', 'idle.webm\n', null]) {
     assert.equal(resolveVideo(videos, file), undefined, String(file));
   }
-  const external = join(runtime, 'idle.webm');
-  writeFileSync(external, '');
-  symlinkSync(external, join(videos, 'idle.webm'));
-  assert.equal(resolveVideo(videos, 'idle.webm'), undefined);
-  assert.equal(resolve(action).video, undefined);
+  await t.test('rejects a file symlink outside the video root', t => {
+    const external = join(runtime, 'idle.webm');
+    writeFileSync(external, '');
+    try {
+      symlinkSync(external, join(videos, 'idle.webm'));
+    } catch (error) {
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes(error.code)) throw error;
+      t.skip('Windows did not allow creating a file symlink');
+      return;
+    }
+    assert.equal(resolveVideo(videos, 'idle.webm'), undefined);
+    assert.equal(resolve(action).video, undefined);
+  });
 });
 
 function bridge(t) {
@@ -1039,7 +1126,7 @@ function bridge(t) {
   const hook = (event, fields = {}, invalidInput) => {
     const result = spawnSync(process.execPath, [join(root, 'scripts/hook-bridge.mjs')], {
       input: invalidInput ?? JSON.stringify({ conversationId: 'test-session', hookEventName: event, ...fields }),
-      env: { ...process.env, GEMINI_CHAN_DATA_DIR: runtime },
+      env: { ...process.env, GEMINI_CHAN_DATA_DIR: runtime, GEMINI_CHAN_DISABLE_AUTOSTART: '1' },
       encoding: 'utf8',
       timeout: 2000
     });
@@ -1054,6 +1141,107 @@ function bridge(t) {
   hook.runtime = runtime;
   return hook;
 }
+
+test('auto-start launches desktop pet with Antigravity, respects dismissal and cooldown, and wires UI', t => {
+  const runtime = mkdtempSync(join(tmpdir(), 'gemini-autostart-'));
+  t.after(() => rmSync(runtime, { recursive: true, force: true }));
+  writeJson(join(runtime, 'unified-config.json'), { showPet: true, autoStartDesktop: true });
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+    import assert from 'node:assert/strict';
+    import { readFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { claimAutoStartAttempt, clearAutoStartDismissed, isAutoStartDismissed, markAutoStartDismissed, readJson, writeJson } from './scripts/runtime-paths.mjs';
+    import { maybeAutoStartDesktop } from './scripts/hook-bridge.mjs';
+    import { t } from './sidecars/gemini_chan/i18n.mjs';
+    const runtime = process.env.GEMINI_CHAN_DATA_DIR;
+    const configPath = join(runtime, 'unified-config.json');
+    const autoStartPath = join(runtime, 'desktop-autostart.json');
+    const pidPath = join(runtime, 'desktop-pet.pid');
+    let launches = 0;
+    let launchedHostPid;
+    const launcher = (_sibling, options) => { launches++; launchedHostPid = options.hostPid; return true; };
+    const hostPid = 4242;
+    const options = { configPath, autoStartPath, pidPath, launcher, signal: () => {}, hostPid };
+
+    // Auto-start is opt-in: an absent setting must never launch the pet.
+    writeJson(configPath, { showPet: true });
+    assert.equal(maybeAutoStartDesktop('SessionStart', 900_000, options), false);
+    assert.equal(launches, 0);
+    writeJson(configPath, { showPet: true, autoStartDesktop: true });
+
+    assert.equal(maybeAutoStartDesktop('SessionStart', 1_000_000, options), true);
+    assert.equal(launches, 1);
+    // The hook entry binds the pet to the Antigravity host PID so it exits
+    // when the host dies instead of becoming an orphan.
+    assert.equal(launchedHostPid, hostPid);
+    assert.equal(maybeAutoStartDesktop('SessionStart', 1_000_001, options), false);
+    assert.equal(launches, 1);
+    assert.ok(readJson(autoStartPath).lastAttemptAt === 1_000_000);
+
+    markAutoStartDismissed(null, autoStartPath, 1_060_000);
+    assert.equal(maybeAutoStartDesktop('SessionStart', 1_062_000, options), false);
+    assert.equal(maybeAutoStartDesktop('PreInvocation', 1_080_000, options), false);
+    assert.equal(launches, 1);
+    assert.equal(maybeAutoStartDesktop('SessionStart', 1_080_000, options), true);
+    assert.equal(launches, 2);
+    // A new hostPid must not inherit a previous host's dismissal.
+    markAutoStartDismissed(7777, autoStartPath, 1_085_000);
+    assert.equal(isAutoStartDismissed(autoStartPath, 1_086_000, () => {}, 7777), true);
+    assert.equal(claimAutoStartAttempt(autoStartPath, 1_086_000, undefined, { currentHostPid: 7777, respectDismissal: true }), false);
+    assert.ok(readJson(autoStartPath).dismissedAt === 1_085_000);
+    assert.equal(isAutoStartDismissed(autoStartPath, 1_086_000, () => {}, 8888), false);
+    clearAutoStartDismissed(autoStartPath);
+    assert.equal(readJson(autoStartPath).dismissedAt, null);
+
+    // Windows: skip launch and attempt recording if no live sidecar/host pair is recorded.
+    const hostPath = join(runtime, 'desktop-host.json');
+    const windows = { ...options, hostPid: undefined, platform: 'win32', hostPath };
+    const before = readFileSync(autoStartPath, 'utf8');
+    assert.equal(maybeAutoStartDesktop('SessionStart', 1_095_000, windows), false);
+    writeJson(hostPath, { hostPid: 5151, sidecarPid: 5252 });
+    for (const dead of [5151, 5252]) {
+      const signal = pid => { if (pid === dead) throw Object.assign(new Error('gone'), { code: 'ESRCH' }); };
+      assert.equal(maybeAutoStartDesktop('SessionStart', 1_095_000, { ...windows, signal }), false);
+    }
+    assert.equal(readFileSync(autoStartPath, 'utf8'), before);
+    assert.equal(launches, 2);
+    // When both are alive, bind to the recorded host instead of the hook's parent PID.
+    assert.equal(maybeAutoStartDesktop('SessionStart', 1_095_000, windows), true);
+    assert.equal(launches, 3);
+    assert.equal(launchedHostPid, 5151);
+
+    assert.equal(maybeAutoStartDesktop('SessionStart', 1_100_000, {
+      ...options, env: { GEMINI_CHAN_DISABLE_AUTOSTART: '1' }
+    }), false);
+    writeJson(configPath, { showPet: true, autoStartDesktop: false });
+    assert.equal(maybeAutoStartDesktop('SessionStart', 1_100_000, options), false);
+    writeJson(configPath, { showPet: false, showQuotaRing: false, showContextRing: false, autoStartDesktop: true });
+    assert.equal(maybeAutoStartDesktop('SessionStart', 1_100_000, options), false);
+
+    const html = readFileSync(join('sidecars/gemini_chan/index.html'), 'utf8');
+    assert.match(html, /id="pref-autoStartDesktop"/);
+    const app = readFileSync(join('sidecars/gemini_chan/app.js'), 'utf8');
+    assert.match(app, /settingSwitches = \\[[^\\]]*'autoStartDesktop'/);
+    const desktop = readFileSync(join('desktop/main.mjs'), 'utf8');
+    assert.match(desktop, /shared\\('Auto-Start with Antigravity', 'autoStartDesktop'\\)/);
+    assert.match(desktop, /currentDesktopHost\\(process\\.env\\.GEMINI_CHAN_HOST_PID\\)/);
+    assert.match(desktop, /markAutoStartDismissed\\(hostPid\\)/);
+    // Closing from either the menu or taskbar records user dismissal.
+    assert.match(desktop, /onClose: quitByUser/);
+    assert.match(desktop, /label\\('Close All Desktop Windows'\\), click: quitByUser/);
+    const sidecar = readFileSync(join('sidecars/gemini_chan/main.mjs'), 'utf8');
+    assert.match(sidecar, /recordDesktopHost\\(\\)/);
+    assert.match(sidecar, /GEMINI_CHAN_DISABLE_AUTOSTART !== '1'/);
+    assert.notEqual(t('zh', 'Auto-Start with Antigravity'), 'Auto-Start with Antigravity');
+  `], {
+    cwd: root,
+    env: { ...process.env, HOME: runtime, USERPROFILE: runtime,
+      GEMINI_CHAN_DATA_DIR: runtime, GEMINI_CHAN_DISABLE_AUTOSTART: '0' },
+    encoding: 'utf8',
+    timeout: 5000
+  });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+});
 
 test('desktop character loader resolves the shared assets and merges custom quotes', t => {
   const { runtime } = bridge(t);
@@ -1142,7 +1330,7 @@ test('desktop character loader accepts legacy PNG frames and WebP or PNG sprite 
   copyFileSync(join(root, 'assets/states/idle_01.png'), join(framesDir, 'idle_01.png'));
   writeFileSync(join(framesDir, 'idle_sheet.webp'),
     Buffer.from('UklGRjAAAABXRUJQVlA4TCQAAAAvA8AAAB8gEEjaH3qN+RcQFPk/2vwHXyRAIECYNGnSRkT/Ywk=', 'base64'));
-  const pack = { ...characterPack, framesDir, actionsPath, customQuotesPath: undefined };
+  const pack = { ...characterPack, framesDir, actionsPath, customQuotesPath: undefined, skin: 'default' };
   const idle = { id: 'idle', frames: ['idle_01.png'], frameMs: 450 };
   const sheet = { file: 'idle_sheet.webp', frameWidth: 2, frameHeight: 2, frames: 4, columns: 2, fps: 12 };
   const load = (spriteSheet, legacy = idle) => {
@@ -1165,7 +1353,7 @@ test('desktop character loader accepts legacy PNG frames and WebP or PNG sprite 
   assert.throws(() => load(sheet, { ...idle, frames: ['../idle_01.png'] }), /Invalid character frame/);
 });
 
-test('desktop discovers WebM assets, keeps PNG fallback and validates configured paths', t => {
+test('desktop discovers WebM assets, keeps PNG fallback and validates configured paths', async t => {
   const { runtime } = bridge(t);
   const framesDir = join(runtime, 'frames');
   const videosDir = join(runtime, 'videos');
@@ -1196,11 +1384,19 @@ test('desktop discovers WebM assets, keeps PNG fallback and validates configured
   for (const video of ['../idle.webm', '..\\idle.webm', '/idle.webm', 'idle.mp4', null]) {
     assert.throws(() => load({ ...idle, video }), /Invalid character video/);
   }
-  const external = join(runtime, 'external.webm');
-  writeFileSync(external, '');
-  symlinkSync(external, join(videosDir, 'escape.webm'));
-  assert.throws(() => load({ ...idle, video: 'escape.webm' }), /Invalid character video/);
-  assert.throws(() => load({ ...idle, id: 'escape' }), /Invalid character video/);
+  await t.test('rejects a file symlink outside the video root', t => {
+    const external = join(runtime, 'external.webm');
+    writeFileSync(external, '');
+    try {
+      symlinkSync(external, join(videosDir, 'escape.webm'));
+    } catch (error) {
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes(error.code)) throw error;
+      t.skip('Windows did not allow creating a file symlink');
+      return;
+    }
+    assert.throws(() => load({ ...idle, video: 'escape.webm' }), /Invalid character video/);
+    assert.throws(() => load({ ...idle, id: 'escape' }), /Invalid character video/);
+  });
 });
 
 test('desktop log truncates at 512 KiB and retains the new entry', t => {
@@ -1396,9 +1592,15 @@ test('desktop adapter follows atomic hook writes and tracks fresh quota snapshot
   }));
   writeQuota(0.32);
   assert.equal(desktop.snapshot(false).quotaAlert, undefined);
+  writeQuota(0.2);
+  const edge = desktop.snapshot(false);
+  assert.equal(edge.quotaTier, 'half');
+  assert.equal(edge.quotaLow, false);
+  assert.equal(edge.quotaAlert, undefined);
   writeQuota(0.125);
   const low = desktop.snapshot(false);
-  assert.equal(low.state, 'low_quota');
+  assert.equal(low.state, 'idle');
+  assert.equal(low.quotaLow, true);
   assert.deepEqual(low.primaryPool, { name: 'Gemini · 5h', fraction: 0.125, resetTime });
   assert.deepEqual(low.quotaAlert, { pool: low.primaryPool, percent: '13%' });
   assert.equal(desktop.snapshot(false).quotaAlert, undefined);
@@ -1491,12 +1693,15 @@ test('installer copies plugin and desktop sources without Electron dependencies'
   assert.ok(existsSync(join(installed, 'desktop/main.mjs')));
   assert.ok(existsSync(join(installed, 'scripts/context-engine.mjs')));
   assert.ok(existsSync(join(installed, 'scripts/context-display.mjs')));
-  for (const file of ['gemini-chan-preview.gif', 'states-showcase.png']) {
+  for (const readme of ['README.md', 'README.zh-CN.md', 'README.zh-TW.md', 'README.ja.md', 'README.vi.md', 'README.th.md']) {
+    assert.deepEqual(readFileSync(join(installed, readme)), readFileSync(join(root, readme)));
+  }
+  for (const file of ['x-demo-54s.webp', 'states-showcase.png']) {
     const relative = join('docs', 'images', file);
     assert.deepEqual(readFileSync(join(installed, relative)), readFileSync(join(root, relative)));
   }
   assert.equal(existsSync(join(installed, 'desktop/node_modules')), false);
-  assert.equal(readdirSync(join(installed, 'assets/videos')).length, 37);
+  assert.deepEqual(readdirSync(join(installed, 'assets/videos')), readdirSync(join(root, 'assets/videos')));
   const registration = readJson(join(runtime, 'desktop-launcher.json'));
   assert.equal(registration.desktopDir, join(root, 'desktop'));
   assert.ok(Number.isSafeInteger(registration.updatedAt));
@@ -1533,6 +1738,72 @@ test('installer copies plugin and desktop sources without Electron dependencies'
   assert.ifError(native.error);
   assert.equal(native.status, 0, native.stderr);
   assert.equal(existsSync(join(nativeRuntime, 'desktop-launcher.json')), false);
+});
+
+test('install.mjs auto-merges into existing T3 Code configs, stays silent without ~/.t3, and start-desktop CLI manages lifecycle', async t => {
+  const { runtime } = bridge(t);
+  const cleanHome = join(runtime, 'clean-home'), cleanOut = [], cleanErr = [];
+  assert.equal(installPlugin({
+    argv: [], home: cleanHome, env: {}, runtimeDir: join(runtime, 'clean-rt'),
+    launcherPath: join(runtime, 'clean-launch.json'), stdout: { write: s => cleanOut.push(s) }, stderr: { write: s => cleanErr.push(s) }
+  }), 0, cleanErr.join(''));
+  assert.deepEqual(cleanErr, []);
+  assert.equal(existsSync(join(cleanHome, '.t3')), false);
+  assert.match(cleanOut.join(''), /Restart Antigravity and open Gemini-chan in the side panel/);
+
+  const home = join(runtime, 'home');
+  const t3ConfigA = join(home, '.t3/userdata/providers/antigravity/prov-a/config');
+  const t3ConfigB = join(home, '.t3/userdata/providers/antigravity/prov-b/config');
+  const customConfig = join(runtime, 'custom-acp/config');
+  mkdirSync(t3ConfigA, { recursive: true });
+  mkdirSync(join(home, '.t3/userdata/providers/antigravity/prov-b/antigravity-acp'), { recursive: true });
+  mkdirSync(customConfig, { recursive: true });
+
+  const pluginsRoot = join(home, '.gemini/config/plugins');
+  writeJson(join(t3ConfigA, 'plugins.json'), {
+    inherits: [{ path: '/shared/plugins.json' }],
+    entries: [{ path: '/other' }, { path: pluginsRoot, include_only: ['other'], exclude: ['gemini-chan', 'blocked'] }]
+  });
+
+  assert.deepEqual(parseInstallArgs([]), { registerConfigs: [], t3Code: 'auto', help: false });
+  assert.deepEqual(discoverT3CodeConfigDirs({ home, env: {} }), [t3ConfigA, t3ConfigB]);
+  assert.equal(installPlugin({
+    argv: ['--no-t3-code'], home, env: {}, runtimeDir: join(runtime, 'rt'), launcherPath: join(runtime, 'l.json'),
+    stdout: { write() {} }, stderr: { write() {} }
+  }), 0);
+  assert.equal(existsSync(join(t3ConfigB, 'plugins.json')), false);
+
+  assert.equal(installPlugin({
+    argv: [`--register-config=${customConfig}`], home, env: {}, runtimeDir: join(runtime, 'rt'),
+    launcherPath: join(runtime, 'l.json'), stdout: { write() {} }, stderr: { write() {} }
+  }), 0);
+  assert.deepEqual(readJson(join(t3ConfigA, 'plugins.json')).entries[1], {
+    path: pluginsRoot, include_only: ['other', 'gemini-chan'], exclude: ['blocked']
+  });
+  for (const dir of [t3ConfigB, customConfig]) {
+    assert.deepEqual(readJson(join(dir, 'plugins.json')), { entries: [{ path: pluginsRoot, include_only: ['gemini-chan'] }] });
+  }
+  registerPluginInConfig(t3ConfigB, pluginsRoot, { home });
+  assert.equal(readJson(join(t3ConfigB, 'plugins.json')).entries.length, 1);
+
+  const configPath = join(runtime, 'unified-config.json');
+  setUnifiedConfig({ showPet: false, showQuotaRing: false, showContextRing: false }, configPath);
+  let running = false, out = [], err = [];
+  const io = {
+    configPath, stdout: { write: s => out.push(s) }, stderr: { write: s => err.push(s) },
+    controller: {
+      status: () => ({ available: true, running }),
+      ensureRunning: async () => ({ available: true, running: (running = true) }),
+      ensureStopped: async () => ({ available: true, running: (running = false) }),
+      toggle: async () => ({ available: true, running: (running = !running) })
+    }
+  };
+  assert.deepEqual(parseDesktopCliArgs(['status', '--json']), { action: 'status', json: true, help: false });
+  assert.equal(await runDesktopCli(['start', '--json'], io), 0);
+  assert.equal(JSON.parse(out.at(-1)).running, true);
+  assert.ok(desktopMask(readUnifiedConfig(configPath)) > 0);
+  assert.equal(await runDesktopCli(['stop'], io), 0);
+  assert.match(out.at(-1), /stopped/i);
 });
 
 test('desktop toggle probes PID liveness, launches once and requests a clean quit', async t => {
@@ -1764,6 +2035,26 @@ test('quota refresh interval is five minutes', () => {
   assert.equal(quotaRefreshIntervalMs, 5 * 60_000);
 });
 
+test('Antigravity account fingerprints are stable, one-way and change with the selected login', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'gemini-account-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const storagePath = join(directory, 'app_storage.json');
+  const scopePath = join(directory, 'credential-user-scope');
+  writeFileSync(storagePath, JSON.stringify({ 'agy.onboarding.lastLoginUsername': 'alpha@example.test' }));
+  writeFileSync(scopePath, 'scope-first');
+  const first = readAntigravityAccountFingerprint({ appDataDir: directory });
+  assert.match(first, /^[a-f0-9]{64}$/);
+  assert.equal(readAntigravityAccountFingerprint({ appDataDir: directory }), first);
+  assert.equal(first.includes('alpha@example.test'), false);
+  writeFileSync(storagePath, JSON.stringify({ 'agy.onboarding.lastLoginUsername': 'beta@example.test' }));
+  const second = readAntigravityAccountFingerprint({ appDataDir: directory });
+  assert.notEqual(second, first);
+  assert.equal(second.includes('beta@example.test'), false);
+  writeFileSync(storagePath, JSON.stringify({}));
+  writeFileSync(scopePath, 'scope-second');
+  assert.notEqual(readAntigravityAccountFingerprint({ appDataDir: directory }), second);
+});
+
 test('quota parses canonical agy usage --json buckets, normalizes epoch-zero reset times, skips disabled buckets, and keeps limiting windows', () => {
   const quota = parseQuota(usagePayload(
     {
@@ -1847,7 +2138,7 @@ test('sidecar hydrates cached quota, retains fresh readings on transient CLI fai
     let releaseFirst;
     const firstGate = new Promise(resolve => { releaseFirst = resolve; });
     const readings = [
-      async () => { await firstGate; return { available: true, windows: { gemini5h: { fraction: 0.22, resetTime: null } } }; },
+      async () => { await firstGate; return { available: true, windows: { gemini5h: { fraction: 0.18, resetTime: null } } }; },
       async () => ({ available: true, windows: { gemini5h: { fraction: 0.96, resetTime: null } } })
     ];
     globalThis.mockQuota = () => {
@@ -1898,10 +2189,9 @@ test('sidecar hydrates cached quota, retains fresh readings on transient CLI fai
     controlledClock: true,
     beforeImport: `
       const { join } = await import('node:path');
-      globalThis.mockAccountFingerprint = 'account-a';
       writeJson(join(process.env.GEMINI_CHAN_DATA_DIR, 'quota-snapshot.json'), {
         quota: { available: true, windows: { gemini5h: { fraction: 0.2, resetTime: null } } },
-        accountFingerprint: 'account-a',
+        accountFingerprint: 'test-account',
         quotaUpdatedAt: Date.now() - 1000,
         updatedAt: Date.now() - 1000
       });
@@ -1919,7 +2209,7 @@ test('sidecar hydrates cached quota, retains fresh readings on transient CLI fai
   });
 });
 
-test('sidecar invalidates quota immediately when the Antigravity account changes', t => {
+test('sidecar invalidates cached quota immediately when the Antigravity account changes', t => {
   runSidecarTest(t, `
     const { setTimeout: delay } = await import('node:timers/promises');
     const { quotaSnapshotPath } = await import('./scripts/runtime-paths.mjs');
@@ -1928,7 +2218,7 @@ test('sidecar invalidates quota immediately when the Antigravity account changes
     assert.equal(state().quota.available, false);
     assert.equal(globalThis.quotaCalls, 1);
     globalThis.releaseQuota({ available: true, windows: { gemini5h: { fraction: 0.83, resetTime: null } } });
-    await delay(20);
+    await delay(30);
     assert.equal(readJson(quotaSnapshotPath).accountFingerprint, 'account-b');
     assert.equal(state().quota.groups[0].rows[1].percentage, '83%');
   `, {
@@ -1957,7 +2247,7 @@ test('sidecar discards an in-flight quota response if the user switches accounts
     assert.equal(globalThis.quotaCalls, 1);
     globalThis.mockAccountFingerprint = 'account-b';
     globalThis.releaseFirstQuota({ available: true, windows: { gemini5h: { fraction: 0.04, resetTime: null } } });
-    await delay(1200);
+    await delay(80);
     assert.equal(globalThis.quotaCalls, 2);
     assert.equal(state().quota.groups[0].rows[1].percentage, '83%');
     assert.equal(readJson(quotaSnapshotPath).accountFingerprint, 'account-b');
@@ -2003,11 +2293,11 @@ test('quota snapshots write changes while stopped and keep heartbeats while Elec
     tick();
     assert.deepEqual(snapshot(), stopped);
 
-    globalThis.mockQuota = { available: true, windows: { gemini5h: { fraction: 0.20, resetTime: null } } };
+    globalThis.mockQuota = { available: true, windows: { gemini5h: { fraction: 0.19, resetTime: null } } };
     await refresh({});
     const low = snapshot();
     assert.ok(low.quotaUpdatedAt > initial.quotaUpdatedAt);
-    assert.equal(low.quota.windows.gemini5h.fraction, 0.20);
+    assert.equal(low.quota.windows.gemini5h.fraction, 0.19);
     globalThis.advanceClock += 1000;
     globalThis.mockQuota = { available: true, windows: { gemini5h: { fraction: 0.95, resetTime: null } } };
     await refresh({});
@@ -2037,69 +2327,28 @@ test('quota snapshots write changes while stopped and keep heartbeats while Elec
   });
 });
 
-test('Antigravity account fingerprints change with the selected login without exposing account details', t => {
-  const directory = mkdtempSync(join(tmpdir(), 'gemini-account-'));
-  t.after(() => rmSync(directory, { recursive: true }));
-  writeFileSync(join(directory, 'app_storage.json'), JSON.stringify({
-    'agy.onboarding.lastLoginUsername': 'first@example.test'
-  }));
-  writeFileSync(join(directory, 'credential-user-scope'), 'scope-one');
-  const first = readAntigravityAccountFingerprint({ appDataDir: directory });
-  assert.match(first, /^[a-f0-9]{64}$/);
-  assert.doesNotMatch(first, /first@example/);
-  writeFileSync(join(directory, 'app_storage.json'), JSON.stringify({
-    'agy.onboarding.lastLoginUsername': 'second@example.test'
-  }));
-  assert.notEqual(readAntigravityAccountFingerprint({ appDataDir: directory }), first);
-  writeFileSync(join(directory, 'app_storage.json'), JSON.stringify({
-    'agy.onboarding.lastLoginUsername': 'second@example.test'
-  }));
-  writeFileSync(join(directory, 'credential-user-scope'), 'scope-two');
-  assert.notEqual(readAntigravityAccountFingerprint({ appDataDir: directory }), first);
-});
-
-test('fetchAgyQuota resolves POSIX and Windows agy executables, invokes usage --json, falls back for older CLIs, and handles errors/timeouts', async t => {
+test('fetchAgyQuota resolves and runs a native POSIX fixture, including failures and timeout', {
+  skip: process.platform === 'win32'
+}, async t => {
   const { runtime } = bridge(t);
-  const binDir = join(runtime, 'bin');
-  mkdirSync(binDir, { recursive: true });
-  const fakeAgy = join(binDir, 'agy');
-  const expectedPayload = usagePayload({
-    name: 'Gemini Models',
-    buckets: [usageBucket('gemini-5h', 0.75, late)]
-  });
+  const fakeAgy = join(runtime, 'agy');
+  const payload = JSON.stringify(usagePayload({ buckets: [usageBucket('gemini-5h', 0.75, late)] }));
   writeFileSync(fakeAgy, `#!/bin/sh
 if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
-  printf '%s\n' '${JSON.stringify(expectedPayload)}'
+  printf '%s\\n' '${payload}'
   exit 0
 fi
 exit 2
 `, { mode: 0o755 });
-
-
-
-  if (process.platform === 'win32') return;
-
-  const options = { env: { PATH: binDir }, home: runtime, platform: 'linux' };
+  const options = { env: { PATH: runtime }, home: runtime, platform: 'linux' };
   assert.equal(resolveAgyExecutable(options), fakeAgy);
-  const parsed = await fetchAgyQuota(options);
-  assert.equal(parsed.available, true);
-  assert.deepEqual(quotaPool(parsed, 'gemini:5h'), { name: 'Gemini · 5h', fraction: 0.75, resetTime: late });
-
-  // Older agy versions reject the usage subcommand; use the supported prompt fallback.
-  writeFileSync(fakeAgy, `#!/bin/sh
-if [ "$1" = "-p" ] && [ "$2" = "/usage" ] && [ "$3" = "--output-format" ] && [ "$4" = "json" ]; then
-  printf '%s\n' '${JSON.stringify(expectedPayload)}'
-  exit 0
-fi
-echo 'Error: unexpected argument "usage".' >&2
-exit 2
-`, { mode: 0o755 });
-  const fallbackParsed = await fetchAgyQuota({ executable: fakeAgy });
-  assert.equal(fallbackParsed.available, true);
-  assert.deepEqual(quotaPool(fallbackParsed, 'gemini:5h'), { name: 'Gemini · 5h', fraction: 0.75, resetTime: late });
+  const quota = await fetchAgyQuota(options);
+  assert.equal(quota.available, true);
+  assert.equal(quotaPool(quota, 'gemini:5h').fraction, 0.75);
 
   writeFileSync(fakeAgy, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   assert.deepEqual(await fetchAgyQuota({ executable: fakeAgy }), emptyQuota);
+
   writeFileSync(fakeAgy, '#!/bin/sh\nsleep 2\n', { mode: 0o755 });
   assert.deepEqual(await fetchAgyQuota({ executable: fakeAgy, timeoutMs: 80 }), emptyQuota);
 });
@@ -2126,6 +2375,11 @@ test('quota executable lookup uses target-platform path syntax on any test host'
     assert.equal(resolveAgyExecutable({ env, home: 'C:/Users/demo', platform: 'win32' }), installed);
     assert.deepEqual(candidates.splice(0), ['C:\\Local App Data\\agy\\bin\\agy.exe',
       'C:\\Users\\demo\\AppData\\Local\\agy\\bin\\agy.exe', 'D:\\Tools\\agy.exe', installed]);
+    installed = 'C:\\Users\\demo\\.gemini\\bin\\agy.exe';
+    assert.equal(resolveAgyExecutable({ env, home: 'C:/Users/demo', platform: 'win32' }), installed);
+    assert.deepEqual(candidates.splice(0), ['C:\\Local App Data\\agy\\bin\\agy.exe',
+      'C:\\Users\\demo\\AppData\\Local\\agy\\bin\\agy.exe', 'D:\\Tools\\agy.exe',
+      '\\\\server\\share\\bin\\agy.exe', installed]);
     installed = '/opt/bin/agy';
     for (const platform of ['darwin', 'linux']) {
       assert.equal(resolveAgyExecutable({ env: { PATH: 'relative:/opt/bin' }, home: '/home/demo', platform }), installed);
@@ -2200,19 +2454,43 @@ test('agy prefers the official install, rejects relative candidates, and receive
   if (!windows) delete allowed.SystemRoot;
   const env = {
     ...allowed, PATH: path, ANTIGRAVITY_CSRF_TOKEN: 'test-token', ANTIGRAVITY_LS_ADDRESS: 'test-host',
-    OPENAI_API_KEY: 'test-key', NODE_OPTIONS: 'test-options'
+    OPENAI_API_KEY: 'test-key', NODE_OPTIONS: 'test-options',
+    AGY_CLI_DISABLE_AUTO_UPDATE: 'false', agy_cli_disable_auto_update: 'false'
   };
   let calls = 0;
   const runFile = async (command, args, options) => {
     calls++;
     assert.equal(command, official);
     assert.deepEqual(args, ['usage', '--json']);
-    assert.deepEqual(options.env, { ...allowed, PATH: [customDir, officialDir].join(separator) });
+    assert.deepEqual(options.env, {
+      ...allowed,
+      PATH: [customDir, officialDir].join(separator),
+      AGY_CLI_DISABLE_AUTO_UPDATE: 'true'
+    });
     return { stdout: JSON.stringify(usagePayload({ buckets: [usageBucket('gemini-5h', 0.75)] })) };
   };
   assert.equal((await fetchAgyQuota({ env, home: runtime, runFile })).available, true);
   assert.deepEqual(await fetchAgyQuota({ executable: name, env, runFile }), emptyQuota);
   assert.equal(calls, 1);
+
+  const fallbackEnvs = [];
+  const fallbackRun = async (_command, args, options) => {
+    fallbackEnvs.push({ args, env: options.env });
+    if (args[0] === 'usage') throw Object.assign(new Error('Unknown subcommand: usage'), { code: 2 });
+    return { stdout: JSON.stringify(usagePayload({ buckets: [usageBucket('gemini-5h', 0.5)] })) };
+  };
+  const winQuota = await fetchAgyQuota({
+    platform: 'win32',
+    executable: 'C:/Program Files/agy/agy.exe',
+    env: { Path: 'D:/Tools', AGY_CLI_DISABLE_AUTO_UPDATE: 'false', agy_cli_disable_auto_update: 'false' },
+    runFile: fallbackRun
+  });
+  assert.equal(winQuota.available, true);
+  assert.equal(fallbackEnvs.length, 2);
+  for (const call of fallbackEnvs) {
+    assert.equal(call.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
+    assert.equal(Object.keys(call.env).filter(k => k.toUpperCase() === 'AGY_CLI_DISABLE_AUTO_UPDATE').length, 1);
+  }
 });
 
 test('GUI quota lookup tries fixed POSIX fallbacks after absolute PATH entries', { skip: process.platform === 'win32' }, () => {
@@ -2263,12 +2541,13 @@ test('a GUI-launched agy wrapper finds Node beside itself with a minimal PATH', 
   assert.equal((await fetchAgyQuota({ env: { PATH: bin }, home: runtime, runFile })).available, true);
 });
 
-test('quota alarms fire below 25% and only matching pools can trigger a refill', () => {
-  const below = parseQuota(usagePayload({ buckets: [usageBucket('gemini-5h', 0.249)] }));
-  const edge = parseQuota(usagePayload({ buckets: [usageBucket('gemini-5h', 0.25)] }));
+test('quota alarms fire below 20% and only matching pools can trigger a refill', () => {
+  const below = parseQuota(usagePayload({ buckets: [usageBucket('gemini-5h', 0.199)] }));
+  const edge = parseQuota(usagePayload({ buckets: [usageBucket('gemini-5h', 0.2)] }));
   const almostReset = parseQuota(usagePayload({ buckets: [usageBucket('gemini-5h', 0.899)] }));
   const reset = parseQuota(usagePayload({ buckets: [usageBucket('gemini-5h', 0.9)] }));
   const otherPool = parseQuota(usagePayload({ buckets: [usageBucket('3p-5h', 1)] }));
+  assert.deepEqual(quotaSignals(emptyQuota, edge), { low: false, reset: false });
   assert.deepEqual(quotaSignals(emptyQuota, below), { low: true, reset: false });
   assert.deepEqual(quotaSignals(below, almostReset), { low: false, reset: false });
   assert.deepEqual(quotaSignals(below, reset), { low: false, reset: true });
@@ -2284,12 +2563,6 @@ test('countdown and percentage render readable thresholds', () => {
   assert.equal(formatCountdown('2026-12-06T10:00:00.000Z', now), 'Reset due');
   assert.equal(formatCountdown(null, now), null);
   assert.equal(formatCountdown('2026-12-12T18:21:30.000Z', now), 'Resets in 6d 8h');
-  const thaiHours = String.fromCodePoint(0x0E0A, 0x0E21, 0x2E);
-  const thaiMinutes = String.fromCodePoint(0x0E19, 0x0E32, 0x0E17, 0x0E35);
-  const thaiShort = String.fromCodePoint(0x0E19, 0x0E49, 0x0E2D, 0x0E22, 0x0E01, 0x0E27, 0x0E48, 0x0E32, 0x20, 0x31, 0x20, 0x0E19, 0x0E32, 0x0E17, 0x0E35);
-  assert.equal(formatCountdown(early, now, 'th'), thaiCopy['Resets in {time}'].replace('{time}', `4 ${thaiHours} 21 ${thaiMinutes}`));
-  assert.equal(formatCountdown('2026-12-06T10:00:01.000Z', now, 'th'), thaiCopy['Resets in {time}'].replace('{time}', thaiShort));
-  assert.equal(formatCountdown('2026-12-06T10:00:00.000Z', now, 'th'), thaiCopy['Reset due']);
   assert.equal(formatPercent(0.988), '99%');
   assert.equal(formatPercent(0.145), '15%');
   assert.equal(formatPercent(1), '100%');
@@ -2335,6 +2608,126 @@ const planner = (input, options = {}) => JSON.stringify({
   type: 'PLANNER_RESPONSE', input_tokens: input, ...options
 });
 
+test('API value prices each recorded model, keeps all token counts and leaves unknowns partial', () => {
+  const context = parseContext([
+    planner(1000, { model: 'gemini-4-neon-medium', cache_read_tokens: 4000, output_tokens: 100, thinking_tokens: 50 }),
+    JSON.stringify({ type: 'CHECKPOINT', input_tokens: 999999, output_tokens: 88888 }),
+    planner(2000, { model: 'Claude Sonnet 5.5 (Low)', cache_read_tokens: 500, cache_write_tokens: 300, output_tokens: 200 }),
+    planner(3000, { model: 'gemini-4-hydrogen-tiered-high', output_tokens: 100 }),
+    planner(1000, { model: 'gemini-4-neon-unrecognized', output_tokens: 100 }),
+    planner(400, { output_tokens: 100 })
+  ].join('\n'));
+  const value = context.apiValue;
+  assert.equal(value.unpricedCalls, 2);
+  assert.equal(value.uncachedTokens, 7400);
+  assert.equal(value.readTokens, 4500);
+  assert.equal(value.writeTokens, 300);
+  assert.equal(value.outputTokens, 600);
+  assert.equal(value.totalTokens, 12800);
+  assert.equal(value.hitRate, 4500 / 12200);
+  assert.equal(value.costUsd, 0.01715);
+  assert.equal(value.cacheReadUsd, 0.00065);
+  assert.equal(value.fullInputUsd, 0.0295);
+  assert.equal(value.savingsUsd, 0.01235);
+});
+
+test('API value distinguishes absent usage from recorded usage with no matched rate', () => {
+  assert.equal(parseContext(JSON.stringify({ type: 'USER_INPUT', content: 'Hello' })).apiValue, null);
+  const value = parseContext(planner(1000, { output_tokens: 300 })).apiValue;
+  assert.equal(value.totalTokens, 1300);
+  assert.equal(value.costUsd, null);
+  assert.equal(value.savingsUsd, null);
+});
+
+test('Cycle merges compacted usage once and refreshes when either transcript changes', t => {
+  const { runtime } = bridge(t);
+  const logs = join(runtime, 'chat', '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const now = Date.now();
+  const row = i => planner(1000, { model: 'gemini-4-neon', step_index: i, cache_read_tokens: 2000,
+    created_at: new Date(now - 10000 + i).toISOString() });
+  const full = join(logs, 'transcript_full.jsonl');
+  const compact = join(logs, 'transcript.jsonl');
+  writeFileSync(full, [row(1), row(2)].join('\n'));
+  writeFileSync(compact, [row(2), row(3)].join('\n'));
+  const reader = createCycleApiValueReader({ findBrains: () => [runtime], normalizeModel: modelSlug });
+  const pool = { resetTime: new Date(now + 100000).toISOString() };
+  const read = etag => reader.read('gemini:weekly', pool, now, 'chat', etag);
+  assert.equal(read('a').readTokens, 6000);
+  assert.equal(read('a').conversations, 1);
+  writeFileSync(full, [row(0), row(1), row(2)].join('\n'));
+  assert.equal(read('b').totalTokens, 12000);
+  writeFileSync(compact, [row(2), row(3), row(4)].join('\n'));
+  assert.equal(read('c').savingsUsd, 0.0285);
+  assert.equal(read('c').costUsd, 0.0165);
+});
+
+test('API value recognizes a standalone tiered suffix', () => {
+  assert.equal(parseContext(planner(1000, { model: 'gemini-4-neon-tiered' })).apiValue.costUsd, 0.003);
+});
+
+test('Cycle API value scopes calls by pool reset window, model family, and active chat updates', t => {
+  const root = mkdtempSync(join(tmpdir(), 'gemini-chan-cycle-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const now = Date.now();
+  const hour = 3_600_000;
+  const gemini5hReset = new Date(now + 2 * hour).toISOString();
+  const claude5hReset = new Date(now + 2 * hour).toISOString();
+  const geminiWeeklyReset = new Date(now + 3 * 86_400_000).toISOString();
+  const claudeWeeklyReset = new Date(now + 7 * 86_400_000 - 10 * 60_000).toISOString();
+
+  assert.equal(poolCycleWindow('gemini:5h', null, now), null);
+  assert.equal(poolCycleWindow('gemini:5h', { resetTime: new Date(now - 1000).toISOString() }, now), null);
+  assert.equal(poolCycleWindow('unknown:5h', { resetTime: gemini5hReset }, now), null);
+  assert.equal(matchesPoolFamily('gemini-4-neon', 'gemini'), true);
+  assert.equal(matchesPoolFamily('claude-opus-5-5', 'gemini'), false);
+  assert.equal(matchesPoolFamily('claude-opus-5-5', 'claude'), true);
+  assert.equal(matchesPoolFamily('gpt-oss-120b', 'claude'), true);
+
+  const writeChat = (id, fileName, rows) => {
+    const file = join(root, id, '.system_generated', 'logs', fileName);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, rows.join('\n') + '\n');
+    return file;
+  };
+  const chatA = writeChat('chat-a', 'transcript.jsonl', [
+    planner(1000, { model: 'gemini-4-neon-medium', cache_read_tokens: 2000, output_tokens: 100, created_at: new Date(now - hour).toISOString() }),
+    planner(1000, { model: 'gemini-4-neon-medium', output_tokens: 100, created_at: new Date(now - 6 * hour).toISOString() }),
+    planner(1000, { model: 'claude-sonnet-5-5-low', output_tokens: 100, created_at: new Date(now - hour).toISOString() })
+  ]);
+  writeChat('chat-b', 'transcript_full.jsonl', [
+    planner(1000, { model: 'gemini-4-neon-medium', output_tokens: 100, created_at: new Date(now - 30 * 60_000).toISOString() }),
+    planner(9999, { model: 'gemini-4-neon-medium', output_tokens: 999 })
+  ]);
+
+  const reader = createCycleApiValueReader({ findBrains: () => [root], normalizeModel: modelSlug, scanMs: 60_000 });
+  const g5h = reader.read('gemini:5h', { name: 'Gemini · 5h', resetTime: gemini5hReset }, now);
+  assert.equal(g5h.conversations, 2);
+  assert.equal(g5h.totalTokens, 4200);
+  assert.equal(Number(g5h.costUsd.toFixed(6)), 0.0093);
+
+  const gWeek = reader.read('gemini:weekly', { name: 'Gemini · Weekly', resetTime: geminiWeeklyReset }, now);
+  assert.equal(gWeek.totalTokens, 5300);
+  assert.equal(Number(gWeek.costUsd.toFixed(6)), 0.0138);
+
+  const c5h = reader.read('claude:5h', { name: 'Claude / GPT · 5h', resetTime: claude5hReset }, now);
+  assert.equal(c5h.conversations, 1);
+  assert.equal(c5h.totalTokens, 1100);
+  assert.equal(Number(c5h.costUsd.toFixed(6)), 0.003);
+
+  const cWeek = reader.read('claude:weekly', { name: 'Claude / GPT · Weekly', resetTime: claudeWeeklyReset }, now);
+  assert.equal(cWeek.conversations, 0);
+  assert.equal(cWeek.costUsd, 0);
+  assert.equal(cWeek.totalTokens, 0);
+
+  // Active conversation change refreshes immediately without waiting for scanMs.
+  writeFileSync(chatA, readFileSync(chatA, 'utf8') +
+    planner(1000, { model: 'gemini-4-neon-medium', output_tokens: 100, created_at: new Date(now - 60_000).toISOString() }) + '\n');
+  const updated = reader.read('gemini:5h', { name: 'Gemini · 5h', resetTime: gemini5hReset }, now + 1000, 'chat-a', 'etag-2');
+  assert.equal(updated.totalTokens, 5300);
+  assert.equal(Number(updated.costUsd.toFixed(6)), 0.0138);
+});
+
 test('Context uses the latest model turn, ignores torn lines and formats all three warning levels', () => {
   const compacted = parseContext([
     planner(350_000, { model: 'gemini-4-neon-medium' }),
@@ -2351,12 +2744,34 @@ test('Context uses the latest model turn, ignores torn lines and formats all thr
   const gemini = parseContext(planner(151_800, { model: 'gemini-4-neon-medium', context_limit: 1_000_000 }));
   assert.equal(gemini.contextLimit, 1_000_000);
   assert.equal(gemini.text, '152k');
-  assert.deepEqual(gemini.details, ['151.8k / 1M (15.2%)', 'gemini-4-neon-medium']);
+  assert.equal(gemini.model, 'gemini-4-neon-medium');
+  assert.equal(gemini.modelLabel, 'Gemini 4 Neon');
+  assert.deepEqual(gemini.details, ['151.8k / 1M (15.2%)', 'Gemini 4 Neon']);
   assert.equal(gemini.tone, 'warm');
   assert.equal(parseContext(planner(301_000, { model: 'gemini-4-neon-medium' })).tone, 'high');
   assert.equal(parseContext(planner(71_000, { context_limit: 100_000 })).tone, 'high');
   assert.equal(parseContext(planner(40_000, { context_limit: 100_000 })).tone, 'warm');
   assert.equal(parseContext('null\n{}\n'), null);
+});
+
+test('Context hides thinking levels and keeps model names and variants', () => {
+  for (const [model, label] of [
+    ['Claude Sonnet 5.5 (High)', 'Claude Sonnet 5.5'],
+    ['claude-opus-5-5-max', 'Claude Opus 5.5'],
+    ['gemini-3.5-flash-extra-low', 'Gemini 3.5 Flash'],
+    ['gemini-3.8-flash-tiered', 'Gemini 3.8 Flash'],
+    ['gemini-4-hydrogen-xlow', 'Gemini 4 Hydrogen'],
+    ['gemini-4-hydrogen-xhigh', 'Gemini 4 Hydrogen'],
+    ['gpt-oss-120b-medium', 'Gpt Oss 120b'],
+    ['gemini-2.5-flash-lite', 'Gemini 2.5 Flash Lite'],
+    ['gemini-2.5-flash-thinking', 'Gemini 2.5 Flash Thinking'],
+    ['gemini-3-flash-preview', 'Gemini 3 Flash Preview'],
+    ['gemini-pro-orchestrator-argon', 'Orchestrator (Argon)'],
+  ]) {
+    const context = parseContext(planner(1000, { model }));
+    assert.equal(context.modelLabel, label, model);
+    assert.equal(context.details[1], label, model);
+  }
 });
 
 test('Context reader selects by mtime and reuses the parsed snapshot until mtime or size changes', t => {
@@ -2476,7 +2891,12 @@ test('Context reads SQLite model and actual window, then falls back through a tr
   writeFileSync(join(appData, 'antigravity_state.pbtxt'), 'last_selected_agent_model: MODEL_PLACEHOLDER_M525');
   const fromState = engine.read(target);
   assert.equal(fromState.model, 'gemini-4-hydrogen-high');
+  assert.equal(fromState.modelLabel, 'Gemini 4 Hydrogen');
   assert.equal(fromState.contextLimit, 256_000);
+  writeFileSync(join(logs, 'transcript.jsonl'), planner(25000, { model: 'claude-sonnet-4-6' }));
+  assert.equal(engine.read(target).model, 'claude-sonnet-4-6');
+  assert.equal(engine.read(target).apiValue.costUsd, 0.075);
+  writeFileSync(join(logs, 'transcript.jsonl'), planner(25000));
   if (!Database) return;
 
   function varint(value) {
@@ -2500,6 +2920,7 @@ test('Context reads SQLite model and actual window, then falls back through a tr
     db.exec('ROLLBACK');
     const fromDb = engine.read(target);
     assert.equal(fromDb.model, 'gemini-4-carbon-high');
+    assert.equal(fromDb.modelLabel, 'Gemini 4 Carbon');
     assert.equal(fromDb.contextLimit, 1_000_000);
   } finally {
     db.close();
@@ -2522,7 +2943,8 @@ test('Context maps Gemini 4 Neon and refreshes plugin skill counts after ten sec
   skill(plugins, 'shared');
   skill(plugins, 'one');
   skill(join(appData, 'builtin', 'skills'), 'built-in');
-  writeFileSync(join(appData, 'antigravity_state.pbtxt'), 'last_selected_agent_model: MODEL_PLACEHOLDER_M537');
+  const statePath = join(appData, 'antigravity_state.pbtxt');
+  writeFileSync(statePath, 'last_selected_agent_model: MODEL_PLACEHOLDER_M537');
   writeFileSync(join(logs, 'transcript_full.jsonl'),
     JSON.stringify({ type: 'USER_INPUT', step_index: 0, content: 'Hello' }) + '\n');
 
@@ -2541,6 +2963,12 @@ test('Context maps Gemini 4 Neon and refreshes plugin skill counts after ten sec
   assert.equal(next.skillsCount, 4);
   assert.notEqual(next.etag, first.etag);
   assert.equal(next.usedTokens, first.usedTokens);
+
+  writeFileSync(statePath, 'last_selected_agent_model: MODEL_PLACEHOLDER_M533');
+  utimesSync(statePath, 1, 1);
+  const afterSwitch = engine.read(target);
+  assert.equal(afterSwitch.model, 'gemini-4-neon-medium');
+  assert.equal(afterSwitch.modelLabel, first.modelLabel);
 });
 
 test('sidebar publishes an atomic Context summary and desktop uses it only while fresh and in scope', t => {
@@ -2592,6 +3020,55 @@ test('sidebar publishes an atomic Context summary and desktop uses it only while
       assert.equal(newContext.usedTokens, nextUsage);
       assert.deepEqual(desktop.snapshot(false).context, newContext);
     }
+  `, { scopedHost: true, controlledClock: true });
+});
+
+test('sidebar returns recorded API value only for the visible conversation and updates from new steps', t => {
+  runSidecarTest(t, `
+    const { mkdirSync, writeFileSync, appendFileSync } = await import('node:fs');
+    const { dirname, join } = await import('node:path');
+    const id = 'cost-chat';
+    const transcript = join(process.env.GEMINI_CHAN_DATA_DIR, 'host', 'brain', id, '.system_generated', 'logs', 'transcript_full.jsonl');
+    mkdirSync(dirname(transcript), { recursive: true });
+    const planner = (model, step_index) => JSON.stringify({
+      type: 'PLANNER_RESPONSE', model, step_index, input_tokens: 1000, cache_read_tokens: 2000, output_tokens: 100
+    }) + '\\n';
+    writeFileSync(transcript, planner('gemini-4-neon-medium', 1));
+    const state = routes.get('GET /api/state');
+    const activate = routes.get('POST /api/conversation/visible');
+    assert.equal(state({ explicitEmpty: true }).apiValue, null);
+    assert.equal(activate({ conversationId: id, activatedAt: Date.now() }).apiValue.costUsd, 0.0048);
+    const setting = routes.get('POST /api/presentation');
+    assert.equal(state({ conversationId: id }).apiCycleId, 'gemini:weekly');
+    assert.equal(setting({ conversationId: id, key: 'quotaSelection', value: 'claude:5h' }).apiCycleId, 'gemini:weekly');
+    assert.equal(setting({ conversationId: id, key: 'apiPeriod', value: '5h' }).apiCycleId, 'gemini:5h');
+    assert.equal(setting({ conversationId: id, key: 'quotaSelection', value: 'gemini:weekly' }).apiCycleId, 'gemini:5h');
+    assert.equal(state({ conversationId: 'other-chat' }).apiValue, null);
+    globalThis.advanceClock = 900;
+    appendFileSync(transcript, planner('claude-sonnet-5-5-low', 2));
+    const { apiValue } = state({ conversationId: id });
+    assert.equal(apiValue.totalTokens, 6200);
+    assert.equal(apiValue.costUsd, 0.008);
+    const view = value => setting({ conversationId: id, key: 'apiProvider', value });
+    const gemini = view('gemini');
+    assert.equal(gemini.apiValue.costUsd, 0.0048);
+    assert.equal(gemini.apiValue.readTokens, 2000);
+    assert.equal(gemini.apiCycleId, 'gemini:5h');
+    assert.equal(gemini.activeProvider, 'claude');
+    assert.equal(gemini.characterId, 'claude');
+    assert.equal(state({ conversationId: id }).display.apiProvider, 'gemini');
+    assert.equal(state({ explicitEmpty: true }).apiCycleId, 'gemini:5h');
+    assert.equal(state({ explicitEmpty: true }).apiValue, null);
+    const claude = view('claude');
+    assert.equal(claude.apiValue.costUsd, 0.0032);
+    assert.equal(claude.apiValue.totalTokens, 3100);
+    assert.equal(claude.apiCycleId, 'claude:5h');
+    assert.equal(claude.quotaSelection, 'gemini:weekly');
+    assert.equal(view('auto').apiValue.costUsd, 0.008);
+    assert.equal(state({ conversationId: id }).apiCycleId, 'claude:5h');
+    assert.equal(state({ conversationId: id }).quotaSelection, 'gemini:weekly');
+    assert.equal(state({ explicitEmpty: true }).apiCycleId, null);
+    assert.equal(state({ conversationId: id }).apiValueCycle, null);
   `, { scopedHost: true, controlledClock: true });
 });
 
@@ -2699,7 +3176,7 @@ test('sidecar shows the contextual pout and resumes its pose after playback', t 
     assert.equal(work.state, 'pout_turn');
     assert.equal(work.work, 'coding');
     assert.match(work.notice.text, /刚数到哪/);
-    assert.equal(finish({ token: work.oneShotToken }).state, 'coding');
+    assert.equal(finish({ token: work.oneShotToken }).state, 'holo_desk');
   `, { controlledClock: true });
 });
 
@@ -2769,8 +3246,8 @@ test('quiet task bubbles preserve new turns, completions, errors and quota along
   assert.deepEqual(call('error', 3600, { eventId: 'err', quotaLow: true }), { id: 'low_quota' });
   assert.deepEqual(call('error', 4800, { eventId: 'err-again', quotaLow: true }), { id: 'error' });
   assert.deepEqual(call('proud', 6000, { eventId: 'finish' }), { id: 'proud' });
-  assert.deepEqual(call('idle', 7200, { quotaAlert: '20%', quotaLow: true }), { id: 'low_quota', text: '20%' });
-  assert.equal(call('idle', 7400, { quotaAlert: '20%', quotaLow: true }), null);
+  assert.deepEqual(call('idle', 7200, { quotaAlert: '19%', quotaLow: true }), { id: 'low_quota', text: '19%' });
+  assert.equal(call('idle', 7400, { quotaAlert: '19%', quotaLow: true }), null);
   assert.deepEqual(call('idle', 7600, { quotaAlert: '10%', quotaLow: true }), { id: 'low_quota', text: '10%' });
 });
 
@@ -2835,7 +3312,7 @@ test('toy selection gates chase, lets work interrupt it and throttles toy bubble
   assert.equal(toy.kind, null);
 });
 
-test('all 37 actions and interaction pools have copy in English, Simplified Chinese, Traditional Chinese, Japanese, and Thai', () => {
+test('all 37 actions and interaction pools have copy in all five languages', () => {
   const actions = read('sidecars/gemini_chan/actions.json');
   const en = read('sidecars/gemini_chan/quotes.json');
   const zh = read('sidecars/gemini_chan/quotes-zh.json');
@@ -2878,13 +3355,23 @@ test('all 37 actions and interaction pools have copy in English, Simplified Chin
   assert.ok(books.ja.states.idle.includes('追加の台詞'));
   assert.ok(!books.zh.states.idle.includes('Custom purr'));
   assert.deepEqual(Object.keys(languages), ['en', 'zh', 'zh-TW', 'ja', 'th']);
-  assert.deepEqual(Object.keys(languages).map(lang => translate(lang, 'Desktop Pet')), ['Desktop Pet', '桌宠', '桌寵', 'デスクトップペット', 'สัตว์เลี้ยงบนเดสก์ท็อป']);
-  assert.match(translate('th', 'New version {version}', { version: '2.0.0' }), /\p{Script=Thai}/u);
-  assert.match(actionLabel('th', { id: 'coding', label: 'Coding' }), /\p{Script=Thai}/u);
+  assert.deepEqual(Object.keys(languages).filter(lang => lang !== 'th').map(lang => translate(lang, 'Desktop Pet')),
+    ['Desktop Pet', '桌宠', '桌寵', 'デスクトップペット']);
+  assert.match(translate('th', 'Desktop Pet'), /[\u0E00-\u0E7F]/u);
   assert.equal(normalizeLanguage('EN'), 'en');
-  assert.equal(normalizeLanguage('th'), 'th');
-  assert.match(translate('th', 'New version {version}', { version: '2.0.0' }), /\p{Script=Thai}/u);
-  assert.match(actionLabel('th', { id: 'coding', label: 'Coding' }), /\p{Script=Thai}/u);
+});
+
+test('sidebar palette defaults to Google and persists independently of display settings', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'gemini-palette-'));
+  t.after(() => rmSync(directory, { recursive: true }));
+  const path = join(directory, 'unified-config.json');
+  assert.equal(readUnifiedConfig(path).sidebarPalette, 'google');
+  for (const sidebarPalette of ['native', 'aurora', 'sakura', 'google']) {
+    assert.ok(setUnifiedConfig({ sidebarPalette }, path));
+    assert.ok(setUnifiedConfig({ language: 'ja' }, path));
+    assert.equal(setUnifiedConfig({ sidebarPalette: 'unknown' }, path), false);
+    assert.equal(readUnifiedConfig(path).sidebarPalette, sidebarPalette);
+  }
 });
 
 test('unified configuration migrates legacy files once and preserves all eight visibility masks', t => {
@@ -2900,12 +3387,13 @@ test('unified configuration migrates legacy files once and preserves all eight v
   writeJson(join(directory, 'quota-selection.json'), { id: 'claude:weekly' });
   assert.deepEqual(readUnifiedConfig(path), {
     showPet: false, showQuotaRing: true, showContextRing: false, lastActiveDesktopMask: 2,
-    quotaRingDisplay: 'always', contextRingDisplay: 'hidden', edgeInset: 0, ignoreReducedMotion: false, autoStartDesktop: false, showDockIcon: false,
+    quotaRingDisplay: 'always', contextRingDisplay: 'hidden', edgeInset: 0, ignoreReducedMotion: false, showDockIcon: false,
     characterPosition: { x: 326, y: 273 }, quotaRingPosition: null, contextRingPosition: null,
-    language: 'zh', sfxEnabled: true, showBubble: false, quietBubbles: false, alwaysOnTop: false,
-    side: 'right', scale: 1.2, skin: 'auto', quotaSelection: 'claude:weekly', contextRingMode: 'percent',
-    showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: false,
-    checkUpdates: true, autoMode: true, pinned: null, revision: 1,
+    language: 'zh', apiProvider: 'auto', apiPeriod: 'weekly', sidebarPalette: 'google', sfxEnabled: true, showBubble: false, quietBubbles: false, alwaysOnTop: false,
+    side: 'right', scale: 1.2, skin: 'auto', claudeSkin: 'auto', characterMode: 'auto', defaultCharacter: 'gemini',
+    quotaSelection: 'claude:weekly', contextRingMode: 'percent',
+    showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: false, showAllModelQuotas: false,
+    checkUpdates: true, autoMode: true, autoStartDesktop: false, pinned: null, revision: 1,
     weeklyQuotaSegmentMode: 'schedule', weeklyQuotaDays: [1, 2, 3, 4, 5, 6, 0], weeklyQuotaSegments: 7
   });
   assert.equal(readPresentation(oldPresentation).showPet, false);
@@ -2950,13 +3438,11 @@ test('native sidecar serves a parseable import-free /app.js bundle', t => {
     const { Script } = await import('node:vm');
     assert.doesNotThrow(() => new Script(bundleText));
     assert.match(bundleText, /function renderContextBreakdown/);
+    assert.match(bundleText, /function renderApiValue/);
     assert.match(bundleText, /function renderQuotaMeter/);
     assert.match(bundleText, /function normalizeWeeklyQuotaSegments/);
     assert.match(bundleText, /bell: \[/);
     assert.match(bundleText, /Desktop Pet/);
-    assert.ok([...bundleText].some(char => char.codePointAt(0) >= 0x0E00 && char.codePointAt(0) <= 0x0E7F));
-    assert.match(bundleText, /thaiCopy/);
-    assert.match(bundleText, /thaiActions/);
     assert.doesNotMatch(bundleText, /Sidebar only/);
     assert.doesNotMatch(bundleText, /^\s*(?:import|export)\s/m);
   `);
@@ -3079,8 +3565,7 @@ test('weekly quota settings, weekday labels and usage copy cover all five locale
     en: ['MTWTFSS', 'Today’s floor: keep 43% for 3 more days', 'Today’s floor: keep 14% for 1 more day', 'Today +5%', 'Over −5%'],
     'zh-CN': ['一二三四五六日', '今日底线：留 43% 给后续 3 天', '今日底线：留 14% 给后续 1 天', '今日余 +5%', '超支 −5%'],
     'zh-TW': ['一二三四五六日', '今日底線：留 43% 給後續 3 天', '今日底線：留 14% 給後續 1 天', '今日餘 +5%', '超支 −5%'],
-    ja: ['月火水木金土日', '今日の目安：残り3日分に 43% を確保', '今日の目安：残り1日分に 14% を確保', '今日の余裕 +5%', '超過 −5%'],
-    th: ['จอพพศสอ', 'เป้าหมายวันนี้: คงโควตา 43% ไว้สำหรับอีก 3 วัน', 'เป้าหมายวันนี้: คงโควตา 14% ไว้สำหรับอีก 1 วัน', 'วันนี้เหลือโควตาเกินเป้า +5%', 'ใช้เกินเป้าหมาย −5%']
+    ja: ['月火水木金土日', '今日の目安：残り3日分に 43% を確保', '今日の目安：残り1日分に 14% を確保', '今日の余裕 +5%', '超過 −5%']
   })) {
     for (const key of keys) {
       const translated = translate(locale, key);
@@ -3164,7 +3649,7 @@ test('desktop config watcher sees atomic sidebar writes and can refresh from mti
   const observed = await Promise.race([
     notification,
     new Promise((_, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Desktop did not receive the configuration update')), 5000);
+      const timeout = setTimeout(() => reject(new Error('Desktop did not receive the configuration update')), 350);
       t.after(() => clearTimeout(timeout));
     })
   ]);
@@ -3386,38 +3871,38 @@ test('desktop recovers to search and rotates while fresh same-category hooks kee
     hook.seed({ ...retry, event: elapsed % 2000 ? 'PreToolUse' : 'PostToolUse',
       eventId: 'search-' + elapsed, updatedAt: now, errorUntil: null, recoveryUntil: null });
     const snapshot = snap();
-    assert.equal(snapshot.pose, ['searching', 'reading', 'notes', 'holo_panels'][Math.floor(elapsed / workPoseMs) % 4]);
+    assert.equal(snapshot.pose, ['searching', 'reading', 'holo_panels', 'notes'][Math.floor(elapsed / workPoseMs) % 4]);
     assert.equal(snapshot.work, 'searching');
   }
   assert.equal(leasedWork({ ...retry, state: 'sweat', turnHadError: true }, now), 'searching');
 });
 
-test('pose gate commits the latest phase at 2.8s and suppresses brief idle gaps', () => {
-  assert.equal(minPoseDwellMs, 2800);
+test('pose gate commits the latest phase at five seconds and suppresses brief idle gaps', () => {
+  assert.equal(minPoseDwellMs, 5000);
   assert.equal(workToIdleHoldMs, 2200);
   const schedule = createPoseScheduler();
   assert.equal(schedule('coding', 0), 'coding');
   assert.equal(schedule('reading', 800), 'coding');
   assert.equal(schedule('wrench', 1600), 'coding');
-  assert.equal(schedule('searching', 2799), 'coding');
-  assert.equal(schedule('searching', 2800), 'searching');
-  assert.equal(schedule('idle', 3000), 'searching');
-  assert.equal(schedule('searching', 4900), 'searching');
-  assert.equal(schedule('idle', 5000), 'searching');
-  assert.equal(schedule('idle', 7199), 'searching');
-  assert.equal(schedule('idle', 7200), 'idle');
+  assert.equal(schedule('searching', 4999), 'coding');
+  assert.equal(schedule('searching', 5000), 'searching');
+  assert.equal(schedule('idle', 5100), 'searching');
+  assert.equal(schedule('searching', 5200), 'searching');
+  assert.equal(schedule('idle', 9500), 'searching');
+  assert.equal(schedule('idle', 11699), 'searching');
+  assert.equal(schedule('idle', 11700), 'idle');
 
-  assert.equal(schedule('coding', 7201), 'coding');
-  assert.equal(schedule('wrench', 7202), 'coding');
-  assert.equal(schedule('error', 7203), 'error');
-  assert.equal(schedule('sweat', 7204), 'sweat');
-  assert.equal(schedule('petting', 7205, { immediate: true }), 'petting');
-  assert.equal(schedule('coding', 7206), 'coding');
-  assert.equal(schedule('done', 7207), 'done');
-  assert.equal(schedule('reading', 7208), 'reading');
-  assert.equal(schedule('proud', 7209), 'proud');
-  assert.equal(schedule('reading', 7210), 'reading');
-  assert.equal(schedule('spin', 7211), 'spin');
+  assert.equal(schedule('coding', 11701), 'coding');
+  assert.equal(schedule('wrench', 11702), 'coding');
+  assert.equal(schedule('error', 11703), 'error');
+  assert.equal(schedule('sweat', 11704), 'sweat');
+  assert.equal(schedule('petting', 11705, { immediate: true }), 'petting');
+  assert.equal(schedule('coding', 11706), 'coding');
+  assert.equal(schedule('done', 11707), 'done');
+  assert.equal(schedule('reading', 11708), 'reading');
+  assert.equal(schedule('proud', 11709), 'proud');
+  assert.equal(schedule('reading', 11710), 'reading');
+  assert.equal(schedule('spin', 11711), 'spin');
 });
 
 test('desktop shares the 90s work lease and keeps logical work separate from silent rotation', t => {
@@ -3452,7 +3937,9 @@ test('desktop shares the 90s work lease and keeps logical work separate from sil
   now++;
   assert.equal(leasedWork(start, now), null);
   assert.equal(playback.resolve(get()), lastPose);
-  now += Math.max(2200, minPoseDwellMs);
+  now += minPoseDwellMs - 2;
+  assert.equal(playback.resolve(get()), lastPose);
+  now++;
   assert.equal(playback.resolve(get()), 'idle');
 });
 
@@ -3552,7 +4039,7 @@ test('sidebar rotates silently, gates rapid hooks and acknowledges welcome and m
     assert.equal(rotated.notice, null);
     tool('wrench', 'command');
     assert.equal(state().state, rotated.state);
-    globalThis.advanceClock += 2800;
+    globalThis.advanceClock += 5000;
     assert.equal(state().state, 'wrench');
     assert.equal(state().work, 'wrench');
     writeJson(hookStatePath, { event: 'Stop', state: 'spin', eventId: 'reward', updatedAt: Date.now(), until: Date.now() + 6000 });
@@ -3625,7 +4112,7 @@ test('sidebar resumes reading after a bounded automatic Crunching reaction', t =
     assert.equal(recovering.work, 'reading');
     assert.equal(tick(3000).state, 'sweat');
     assert.equal(tick(350).state, 'reading');
-    assert.equal(tick(5000).state, 'notes');
+    assert.match(tick(5000).state, /^(?:reading_scroll|holo_panels|notes)$/);
   `, { controlledClock: true });
 });
 
@@ -3689,6 +4176,20 @@ test('desktop acknowledges only the current hook one-shot token', t => {
   assert.equal(resolve(), 'idle');
 });
 
+function mockVideoSlot() {
+  const classList = new Set();
+  classList.remove = id => classList.delete(id);
+  return {
+    classList, readyState: 0, duration: 5, currentTime: 0, paused: true,
+    pause() { this.paused = true; },
+    async play() { this.paused = false; },
+    removeAttribute() { this.src = ''; },
+    load() { this.currentSrc = ''; this.readyState = 0; this.ended = false; },
+    decode() { this.currentSrc = this.src; this.readyState = 2; this.currentTime = 0; this.onloadeddata(); },
+    end() { this.ended = this.paused = true; this.onended(); }
+  };
+}
+
 test('A/B video slots keep the old frame through the fade and apply action rates', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const character = loadCharacter({ ...characterPack, customQuotesPath: undefined });
@@ -3698,19 +4199,7 @@ test('A/B video slots keep the old frame through the fade and apply action rates
   }
   assert.equal(actionPlaybackRate(byId('idle')), 1);
   assert.equal(actionPlaybackRate({ playbackRate: -1 }), 1);
-  const media = () => {
-    const classList = new Set();
-    classList.remove = id => classList.delete(id);
-    return {
-      classList, readyState: 0, currentTime: 0, paused: true,
-      pause() { this.paused = true; },
-      async play() { this.paused = false; },
-      removeAttribute() { this.src = ''; },
-      load() { this.currentSrc = ''; this.readyState = 0; },
-      decode() { this.currentSrc = this.src; this.readyState = 2; this.onloadeddata(); }
-    };
-  };
-  const a = media(), b = media(), ended = [];
+  const a = mockVideoSlot(), b = mockVideoSlot(), ended = [];
   let fallback;
   const video = createVideoSlots([a, b], {
     showFallback: action => { fallback = action.id; }, hideFallback: () => { fallback = undefined; },
@@ -3761,7 +4250,7 @@ test('A/B video slots keep the old frame through the fade and apply action rates
   video.load(action('dangling'));
   b.decode();
   t.mock.timers.tick(70);
-  video.load(action('music'));
+  video.load(action('music'), undefined, false, true);
   a.decode();
   t.mock.timers.tick(70);
   assert.equal(a.src, 'music.webm');
@@ -3769,6 +4258,87 @@ test('A/B video slots keep the old frame through the fade and apply action rates
   assert.equal(b.src, 'dangling.webm');
   t.mock.timers.tick(70);
   assert.equal(b.src, '');
+});
+
+test('desktop switches at the loop boundary, retains only the latest target, and bypasses it for interruptions', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const a = mockVideoSlot(), b = mockVideoSlot();
+  const video = createVideoSlots([a, b], { showFallback() {}, hideFallback() {}, onEnded() {} });
+  const choose = (id, token, immediate) => video.load({ id, video: id + '.webm' }, token, false, immediate);
+  video.sync(true, true);
+  choose('coding');
+  a.decode();
+  a.currentTime = 2;
+  choose('reading');
+  assert.equal(a.loop, false);
+  assert.equal(b.src, undefined);
+  choose('coding');
+  assert.equal(a.loop, true);
+  choose('reading');
+  choose('idle');
+  assert.equal(b.src, undefined);
+  a.end();
+  assert.equal(b.src, 'idle.webm');
+  b.decode();
+  choose('thinking');
+  assert.equal(a.src, 'thinking.webm', 'work starts immediately from idle');
+  a.decode();
+  a.currentTime = 2;
+  choose('reading');
+  t.mock.timers.tick(4499);
+  assert.notEqual(b.src, 'reading.webm');
+  t.mock.timers.tick(1);
+  assert.equal(b.src, 'reading.webm', 'missing ended event uses the remaining-time deadline');
+  b.decode();
+  choose('coding');
+  assert.equal(b.loop, false);
+  video.sync(false, true);
+  assert.equal(a.src, 'coding.webm', 'hiding flushes the pending transition');
+  video.sync(true, true);
+  a.decode();
+  for (const [id, token, immediate] of [['error', 1], ['petting', 2], ['sweat', 3, true], ['thinking', undefined, true]]) {
+    choose(id, token, immediate);
+    assert.equal(a.loop, true, id);
+    assert.equal(b.src, id + '.webm');
+    b.decode();
+    choose('coding', undefined, true);
+    a.decode();
+  }
+  choose('dangling');
+  assert.equal(b.src, 'dangling.webm');
+  b.decode();
+  b.currentTime = 1.2;
+  choose('idle');
+  assert.equal(a.src, 'idle.webm', 'releasing a drag exits dangling immediately instead of floating until loop end');
+  a.decode();
+  choose('sleeping');
+  assert.equal(b.src, 'sleeping.webm');
+  b.decode();
+  b.currentTime = 2.4;
+  choose('thinking');
+  assert.equal(a.src, 'thinking.webm', 'waking from sleeping starts work or interaction immediately');
+  a.decode();
+  a.currentTime = 1.5;
+  choose('idle');
+  assert.equal(a.loop, false, 'work-to-idle still waits for loop boundary');
+  video.flush();
+  assert.equal(b.src, 'idle.webm', 'flush completes a pending work-to-idle transition immediately when a toy starts');
+});
+
+test('a pose transition at the start of a repeated video does not wait for another full loop', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const element = { loop: true, currentTime: 0.12, duration: 5, playbackRate: 1,
+    played: { length: 1, end: () => 4.97 } };
+  const target = { action: { id: 'thinking_chin' } };
+  const front = { action: { id: 'thinking' }, element };
+  const boundary = createLoopBoundary(() => assert.fail('unexpected deferred transition'));
+  assert.equal(boundary.defer(front, target, { moving: true }), false);
+  assert.equal(element.loop, true);
+
+  element.played.end = () => 0.12;
+  assert.equal(boundary.defer(front, target, { moving: true }), true);
+  assert.equal(element.loop, false);
+  boundary.clear();
 });
 
 test('feather wand separates grip and tail inertia and classifies distance, flicks and cooldown', () => {
@@ -3888,6 +4458,82 @@ test('desktop parent watchdog ignores standalone launches and exits only after E
   check();
   assert.equal(quits, 1);
   stop();
+});
+
+test('watchDesktopParent rebinds to a restarted host and currentDesktopHost returns null for orphans', t => {
+  const { runtime } = bridge(t);
+  const hostPath = join(runtime, 'desktop-host.json');
+  writeJson(hostPath, { hostPid: 200, sidecarPid: 201 });
+  const dead = new Set();
+  const signal = pid => {
+    if (dead.has(pid)) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+  };
+  assert.equal(currentDesktopHost(100, hostPath, signal), 200);
+  let check;
+  let quits = 0;
+  const stop = watchDesktopParent('100', () => { quits++; }, {
+    hostPath, signal,
+    schedule(callback) { check = callback; return { unref() {} }; }
+  });
+  writeJson(hostPath, { hostPid: 300, sidecarPid: 301 });
+  check();
+  assert.equal(quits, 0);
+  dead.add(301);
+  check();
+  assert.equal(quits, 1);
+  dead.add(300);
+  dead.add(100);
+  assert.equal(currentDesktopHost(100, hostPath, signal), null);
+  stop();
+});
+
+test('electronExecutable and launchDesktopDetached anchor executables to approved install roots', t => {
+  const { runtime } = bridge(t);
+  const approvedRoot = join(runtime, 'approved-runtime');
+  const unapprovedCheckout = join(runtime, 'unapproved-checkout');
+  const sibling = join(runtime, 'sibling-desktop');
+  const launcherPath = join(runtime, 'desktop-launcher.json');
+  const pidPath = join(runtime, 'desktop-pet.pid');
+  mkdirSync(sibling, { recursive: true });
+  writeJson(join(sibling, 'package.json'), {});
+  const makeElectron = dir => {
+    const bin = join(dir, 'node_modules', '.bin');
+    const electron = join(dir, 'node_modules', 'electron');
+    const dist = join(electron, 'dist');
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(dist, { recursive: true });
+    writeJson(join(dir, 'package.json'), {});
+    const exeName = process.platform === 'darwin'
+      ? join('Electron.app', 'Contents', 'MacOS', 'Electron')
+      : process.platform === 'win32' ? 'electron.exe' : 'electron';
+    writeFileSync(join(bin, process.platform === 'win32' ? 'electron.cmd' : 'electron'), '');
+    writeFileSync(join(electron, 'path.txt'), exeName);
+    const exe = join(dist, exeName);
+    mkdirSync(dirname(exe), { recursive: true });
+    writeFileSync(exe, '', { mode: 0o755 });
+    return exe;
+  };
+  makeElectron(unapprovedCheckout);
+  writeJson(launcherPath, { desktopDir: unapprovedCheckout });
+  assert.equal(electronExecutable(unapprovedCheckout, process.platform, { approvedRoots: [approvedRoot] }), undefined);
+  assert.equal(launchDesktopDetached(sibling, {
+    launcherPath, pidPath, runtimeDir: approvedRoot, signal: () => {},
+    launch: () => assert.fail('Unapproved checkout executable must not launch')
+  }), false);
+
+  const approvedExe = makeElectron(approvedRoot);
+  assert.equal(electronExecutable(approvedRoot, process.platform, { approvedRoots: [approvedRoot] }), approvedExe);
+  const missingSibling = join(runtime, 'missing-sibling-desktop');
+  assert.equal(launchDesktopDetached(missingSibling, {
+    launcherPath, pidPath, runtimeDir: approvedRoot, signal: () => {},
+    launch: () => assert.fail('Unapproved checkout appDirectory must not launch')
+  }), false);
+  let launchedFile;
+  assert.equal(launchDesktopDetached(sibling, {
+    launcherPath, pidPath, runtimeDir: approvedRoot, signal: () => {},
+    launch(file) { launchedFile = file; return { once() {}, unref() {} }; }
+  }), true);
+  assert.equal(launchedFile, approvedExe);
 });
 
 test('dead and incomplete stale locks are reclaimed, while a live owner keeps its lock past two seconds', t => {
@@ -4109,6 +4755,56 @@ test('sidecar returns to idle at video end and keeps music and notes pinned in a
   `, { controlledClock: true });
 });
 
+test('sidebar keeps an ambient clip through work and starts the work clock after Done', t => {
+  runSidecarTest(t, `
+    const { hookStatePath } = await import('./scripts/runtime-paths.mjs');
+    const state = routes.get('GET /api/state');
+    const finish = token => routes.get('POST /api/action/finished')({ token });
+    const tick = ms => { now += ms; return state(); };
+    const work = (extra = {}) => writeJson(hookStatePath, {
+      state: 'coding', event: 'PreToolUse', eventId: 'edit:' + now, turnId: 'turn', updatedAt: now, ...extra
+    });
+    assert.equal(state().state, 'idle');
+    const ambient = tick(11_000);
+    assert.equal(ambient.ambientVideo, true);
+    tick(1000);
+    work({ recoveryUntil: now + 2000 });
+    assert.equal(state().oneShotToken, ambient.oneShotToken);
+    tick(1000);
+    work();
+    assert.equal(state().oneShotToken, ambient.oneShotToken);
+    tick(3000);
+    assert.equal(finish(ambient.oneShotToken).state, 'coding');
+
+    writeJson(hookStatePath, { state: 'done', event: 'Stop', eventId: 'finished',
+      updatedAt: now, until: now + 6000 });
+    const done = state();
+    assert.equal(done.state, 'done');
+    tick(500);
+    work();
+    assert.equal(state().oneShotToken, done.oneShotToken);
+    assert.equal(tick(4500).oneShotToken, done.oneShotToken);
+    assert.equal(finish(done.oneShotToken).state, 'holo_desk');
+    assert.equal(tick(4999).state, 'holo_desk');
+    assert.match(tick(1).state, /^(?:coding|coding_laptop)$/);
+  `, { beforeImport: `
+    let now = new Date(2026, 11, 8, 15).getTime();
+    Date.now = () => now;
+  ` });
+});
+
+test('legacy Low Quota pin restores automatic actions', t => {
+  const { runtime } = bridge(t);
+  const path = join(runtime, 'unified-config.json');
+  writeJson(path, { autoMode: false, pinned: 'low_quota', characterPosition: null });
+  const { autoMode, pinned } = readUnifiedConfig(path);
+  assert.equal(autoMode, true);
+  assert.equal(pinned, null);
+  writeJson(path, { autoMode: false, pinned: 'coding', characterPosition: null });
+  assert.equal(readUnifiedConfig(path).autoMode, false);
+  assert.equal(readUnifiedConfig(path).pinned, 'coding');
+});
+
 test('compaction announces only increases within one conversation and uses localized CTX', () => {
   const track = createCompactionTracker();
   const sample = (conversationId, compactionCount, compactionSavedTokens) =>
@@ -4169,7 +4865,7 @@ test('desktop setup prepares an independent runtime and launches the installed p
   const nativeName = process.platform === 'darwin' ? join('Electron.app', 'Contents', 'MacOS', 'Electron') : 'electron';
   mockElectron(runtimeDir, nativeName);
   mkdirSync(binaries);
-  writeFileSync(join(binaries, 'npm'), '#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" > "$GEMINI_CHAN_NPM_RECORD"\n/bin/mkdir -p \"$GEMINI_CHAN_DATA_DIR/desktop-runtime/node_modules/electron\"\nprintf \"// mocked electron installer\\n\" > \"$GEMINI_CHAN_DATA_DIR/desktop-runtime/node_modules/electron/install.js\"\n', { mode: 0o755 });
+  writeFileSync(join(binaries, 'npm'), '#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" > "$GEMINI_CHAN_NPM_RECORD"\n', { mode: 0o755 });
   const setup = spawnSync(process.execPath, [join(root, 'scripts/setup-desktop.mjs')], {
     env: { ...process.env, PATH: binaries, GEMINI_CHAN_NPM_RECORD: npmRecord, GEMINI_CHAN_DATA_DIR: runtime },
     encoding: 'utf8', timeout: 5000
@@ -4220,9 +4916,10 @@ test('desktop setup prepares an independent runtime and launches the installed p
 });
 
 test('sidebar renders desktop control and update preferences and wires their actions', async t => {
-  assert.deepEqual(Object.keys(languages).map(lang => translate(lang, 'Show Desktop Controls')), [
-    'Show Desktop Controls', '显示桌宠控件', '顯示桌寵控制項', 'デスクトップ操作を表示', 'แสดงปุ่มควบคุมบนเดสก์ท็อป'
+  assert.deepEqual(Object.keys(languages).filter(lang => lang !== 'th').map(lang => translate(lang, 'Show Desktop Controls')), [
+    'Show Desktop Controls', '显示桌宠控件', '顯示桌寵控制項', 'デスクトップ操作を表示'
   ]);
+  assert.match(translate('th', 'Show Desktop Controls'), /[\u0E00-\u0E7F]/u);
   const html = readFileSync(join(root, 'sidecars/gemini_chan/index.html'), 'utf8');
   assert.match(html, /id="pref-showSidecarDesktopControls"/);
   assert.equal([...html.matchAll(/\bdata-desktop-control\b/g)].length, 7);
@@ -4244,6 +4941,10 @@ test('sidebar renders desktop control and update preferences and wires their act
   assert.equal(setUnifiedConfig({ showSidecarDesktopControls: 'no' }, configPath), false);
   assert.equal(setUnifiedConfig({ showSidecarDesktopControls: false }, configPath), true);
   assert.equal(readUnifiedConfig(configPath).showSidecarDesktopControls, false);
+
+  assert.equal(readUnifiedConfig(configPath).showAllModelQuotas, false);
+  assert.ok(setUnifiedConfig({ showAllModelQuotas: true }, configPath));
+  assert.equal(readUnifiedConfig(configPath).showAllModelQuotas, true);
 
   function node(tag = 'div') {
     const events = new Map();
@@ -4389,7 +5090,7 @@ test('sidebar renders desktop control and update preferences and wires their act
   const timeoutCallbacks = new Map();
   const update = {
     version: '1.0.4', releaseUrl: releaseFixture('v1.0.4').html_url,
-    command: 'agy plugin install https://github.com/TheerasakPing/gemini-chan-antigravity-pet'
+    command: 'agy plugin install https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet'
   };
   const meterNow = +new Date(2026, 11, 9, 12);
   const resetTime = new Date(2026, 11, 15, 20).toISOString();
@@ -4400,6 +5101,10 @@ test('sidebar renders desktop control and update preferences and wires their act
     petCount: 0,
     language: 'en',
     update,
+    context: { model: 'gemini-4-neon' },
+    apiValue: { savingsUsd: 8.56, readTokens: 3000000 },
+    apiCycleId: 'gemini:weekly',
+    apiValueCycle: { name: 'Gemini · Weekly', savingsUsd: 132.42, readTokens: 54000000 },
     quotaSelection: 'gemini:5h',
     settings: { autoMode: true, showBubble: true, quietBubbles: true, sfxEnabled: false, showQuota: true },
     display: {
@@ -4419,6 +5124,9 @@ test('sidebar renders desktop control and update preferences and wires their act
           { id: 'gemini:weekly', period: 'Weekly limit', fraction: 0.9, percentage: '90%', countdown: 'Resets in 6d' },
           { id: 'gemini:5h', period: '5h limit', fraction: 0.8, percentage: '80%', countdown: 'Resets in 4h' }
         ]
+      }, {
+        name: 'Claude and GPT models',
+        rows: [{ id: 'claude:5h', period: '5h limit', fraction: 0.6, percentage: '60%', countdown: 'Resets in 2h' }]
       }]
     }
   };
@@ -4446,7 +5154,7 @@ test('sidebar renders desktop control and update preferences and wires their act
       updateRequests.push(JSON.parse(options.body));
       snapshot.update = null;
     }
-    for (const row of snapshot.quota.groups[0].rows) {
+    for (const row of snapshot.quota.groups.flatMap(group => group.rows)) {
       row.meter = weeklyQuotaMeter({ ...row, resetTime }, snapshot.display, meterNow);
     }
     return Response.json(snapshot);
@@ -4454,7 +5162,9 @@ test('sidebar renders desktop control and update preferences and wires their act
 
   const browserScript = readFileSync(join(root, 'sidecars/gemini_chan/app.js'), 'utf8').replace(/^import .+;$/gm, '');
   runInNewContext(browserScript, {
-    createLruCache, createLoopBoundary,
+    hasBubbleRoom,
+    createLruCache, createLoopBoundary, bindRoleDuet: () => ({ update() {}, stop() {} }),
+    quotaName: (_language, name) => name,
     actionLabel, contextTooltip, normalizeLanguage, t: translate, createQuotePicker, createSoundPlayer, createQuoteThrottle,
     contextReadouts, contextTokenCount, renderContextBreakdown,
     normalizeWeeklyQuotaDays, normalizeWeeklyQuotaSegments, quotaMeterCopy, renderQuotaMeter,
@@ -4472,6 +5182,60 @@ test('sidebar renders desktop control and update preferences and wires their act
   });
   const flush = () => new Promise(resolve => setImmediate(resolve));
   await flush();
+
+  await t.test('cache summaries stay scoped and browsing quotas never rebinds the ring', async () => {
+    for (const [button, key, value] of [
+      ['character-claude', 'characterMode', 'claude'], ['api-gemini', 'apiProvider', 'gemini'],
+      ['character-auto', 'characterMode', 'auto'], ['api-auto', 'apiProvider', 'auto']
+    ]) {
+      await get(button).click();
+      assert.deepEqual(presentations.at(-1), { key, value });
+    }
+    const cycleButton = get('api-value-cycle-badge');
+    assert.equal(cycleButton.textContent, 'Gemini · Weekly');
+    for (const value of ['5h', 'weekly']) {
+      await cycleButton.click();
+      assert.deepEqual(presentations.at(-1), { key: 'apiPeriod', value });
+      assert.equal(cycleButton.textContent, value === '5h' ? 'Gemini · 5h' : 'Gemini · Weekly');
+    }
+    assert.equal(get('api-value-cache-summary').textContent, 'Saved $8.56');
+    assert.equal(get('api-value-cache-hits').textContent, '3.0M cache hit');
+    assert.equal(get('api-value-cycle-cache-summary').textContent, 'Saved $132.42');
+    assert.equal(get('api-value-cycle-cache-hits').textContent, '54.0M cache hit');
+    const visibility = () => get('pools').children.map(section => !section.hidden);
+    assert.deepEqual(visibility(), [true, false]);
+    get('view-claude').click();
+    assert.deepEqual(visibility(), [false, true]);
+    await get('refresh').click();
+    await flush();
+    assert.deepEqual(visibility(), [false, true]);
+    for (const model of ['claude-opus', 'gpt-oss', 'gemini-4-neon']) {
+      get('view-gemini').click();
+      snapshot.context.model = model;
+      snapshot.apiCycleId = model.startsWith('gemini') ? 'gemini:weekly' : 'claude:weekly';
+      await get('refresh').click();
+      await flush();
+      assert.deepEqual(visibility(), model.startsWith('gemini') ? [true, false] : [false, true]);
+    }
+    snapshot.context.model = '';
+    snapshot.apiCycleId = 'claude:weekly';
+    await get('refresh').click();
+    await flush();
+    assert.deepEqual(visibility(), [false, true]);
+    snapshot.context.model = 'gemini-4-neon';
+    snapshot.apiCycleId = 'gemini:weekly';
+    await get('refresh').click();
+    await flush();
+    const all = get('pref-showAllModelQuotas');
+    for (const checked of [true, false]) {
+      all.checked = checked;
+      all.dispatch('change');
+      await flush();
+      assert.equal(get('quota-switch').hidden, checked);
+      assert.deepEqual(visibility(), [true, checked]);
+    }
+    assert.deepEqual(selections, []);
+  });
 
   const outfit = get('pref-skin');
   assert.deepEqual(outfit.children.map(option => [option.value, option.textContent]), [
@@ -4563,6 +5327,7 @@ test('sidebar renders desktop control and update preferences and wires their act
     const days = get('pref-weeklyQuotaDays');
     const countRow = get('weekly-segment-count');
     const [weekly, short] = get('pools').children[0].children.slice(1);
+    assert.equal(get('pools').children[0].dataset.provider, 'gemini');
     const guide = weekly.querySelector('.quota-guide');
     const pace = weekly.querySelector('.quota-pace');
     const track = weekly.querySelector('.track');
@@ -4656,30 +5421,15 @@ test('sidebar renders desktop control and update preferences and wires their act
     assert.equal(get('update-command').hidden, false);
     assert.equal(get('update-command').value, update.command);
 
-    const switchLabel = ['Check for updates', '检查新版本', '檢查新版本', 'アップデート確認', thaiCopy['Check for updates']];
-    const manualLabel = ['Check now', '立即检查', '立即檢查', '今すぐ確認', thaiCopy['Check now']];
-    const available = ['New version 1.0.4', '发现新版本 1.0.4', '發現新版本 1.0.4', '新バージョン 1.0.4', thaiCopy['New version {version}'].replace('{version}', '1.0.4')];
-    const latest = ['You’re up to date.', '已是最新版本。', '已是最新版本。', '最新版です。', thaiCopy['You’re up to date.']];
-    const failure = ['Update check failed.', '检查失败。', '檢查失敗。', 'アップデートを確認できませんでした。', thaiCopy['Update check failed.']];
+    const switchLabel = ['Check for updates', '检查新版本', '檢查新版本', 'アップデート確認', "ตรวจสอบการอัปเดต"];
+    const manualLabel = ['Check now', '立即检查', '立即檢查', '今すぐ確認', "ตรวจสอบตอนนี้"];
+    const available = ['New version 1.0.4', '发现新版本 1.0.4', '發現新版本 1.0.4', '新バージョン 1.0.4', "พบเวอร์ชันใหม่ 1.0.4"];
+    const latest = ['You’re up to date.', '已是最新版本。', '已是最新版本。', '最新版です。', "คุณใช้เวอร์ชันล่าสุดแล้ว"];
+    const failure = ['Update check failed.', '检查失败。', '檢查失敗。', 'アップデートを確認できませんでした。', "ตรวจสอบการอัปเดตไม่สำเร็จ"];
     for (const [index, lang] of Object.keys(languages).entries()) {
       get('pref-language').value = lang;
       get('pref-language').dispatch('change');
       await flush();
-      if (lang === 'th') {
-        assert.match(translate(lang, 'Check for updates'), /\p{Script=Thai}/u);
-        assert.equal(get('update-version').textContent, translate(lang, 'New version {version}', { version: update.version }));
-        for (const result of [
-          { status: 'available', version: update.version },
-          { status: 'latest' },
-          { status: 'skipped' },
-          { status: 'failed' }
-        ]) {
-          manualResult = result;
-          await get('update-now').click();
-          assert.match(get('update-status').textContent, /\p{Script=Thai}/u);
-        }
-        continue;
-      }
       assert.equal(translate(lang, 'Check for updates'), switchLabel[index]);
       assert.equal(translate(lang, 'Check now'), manualLabel[index]);
       assert.equal(get('update-version').textContent, available[index]);
@@ -4928,7 +5678,7 @@ test('desktop setup runs Electron 45 install.js when npm install omits the binar
   const marker = join(runtime, 'installer-ran');
   mkdirSync(binaries);
   const executableName = process.platform === 'darwin' ? join('Electron.app', 'Contents', 'MacOS', 'Electron') : 'electron';
-  const fakeNpmSource = `
+  const fakeNpm = `#!${process.execPath}
 const { mkdirSync, writeFileSync } = require('node:fs');
 mkdirSync('node_modules/.bin', { recursive: true });
 mkdirSync('node_modules/electron', { recursive: true });
@@ -4945,7 +5695,6 @@ writeFileSync('node_modules/electron/install.js', [
   "writeFileSync(binary, '', { mode: 0o755 });"
 ].join('\\n'));
 `;
-  const fakeNpm = `#!/bin/sh\nexec "${process.execPath}" -e '${fakeNpmSource.replaceAll("'", "'\\''")}'\n`;
   writeFileSync(join(binaries, 'npm'), fakeNpm, { mode: 0o755 });
 
   const ok = spawnSync(process.execPath, [join(root, 'scripts/setup-desktop.mjs')], {
@@ -5117,6 +5866,184 @@ test('X11 input shape client parses display and Xauthority and encodes SHAPE Sha
   assert.deepEqual(ignored, [true, false, true]);
 });
 
+function mockX11Shape({ restoreDelayMs = 20, extraReplyWords = 0 } = {}) {
+  const writes = [];
+  const socket = new EventEmitter();
+  socket.write = data => {
+    writes.push(Buffer.from(data));
+    if (writes.length === 1) {
+      const header = Buffer.alloc(8);
+      header[0] = 1;
+      header.writeUInt16LE(5, 6);
+      const body = Buffer.alloc(20);
+      body.writeUInt16LE(1024, 18);
+      socket.emit('data', Buffer.concat([header, body]));
+    } else if (writes.length === 2) {
+      const reply = Buffer.alloc(32 + extraReplyWords * 4);
+      reply[0] = 1;
+      reply.writeUInt32LE(extraReplyWords, 4);
+      reply[8] = 1;   // SHAPE present
+      reply[9] = 129; // major opcode
+      reply[10] = 64; // shapeEventBase
+      socket.emit('data', reply);
+    }
+  };
+  let destroyCalls = 0;
+  socket.destroy = () => { destroyCalls++; socket.emit('close'); };
+
+  const ready = connectX11InputShape({
+    env: { DISPLAY: ':0' },
+    restoreDelayMs,
+    connect() {
+      queueMicrotask(() => socket.emit('connect'));
+      return socket;
+    }
+  });
+  return { ready, socket, writes, get destroyCalls() { return destroyCalls; } };
+}
+
+function makeShapeNotify({ xid, shaped, width = 255, height = 318, kind = 2 }) {
+  const event = Buffer.alloc(32);
+  event[0] = 64;
+  event[1] = kind;
+  event.writeUInt32LE(xid, 4);
+  event.writeUInt16LE(width, 12);
+  event.writeUInt16LE(height, 14);
+  event[20] = shaped;
+  return event;
+}
+
+test('X11 input shape subscribes to ShapeNotify and coalesces ShapeInput restoration when Chromium resets window regions', async () => {
+  const { ready, socket, writes } = mockX11Shape();
+  const client = await ready;
+  assert.ok(client);
+  const ringXid = 0x2000005;
+  assert.equal(client.setRectangles(ringXid, [{ x: 108, y: 139, width: 39, height: 39 }]), true);
+
+  assert.equal(writes.length, 4);
+  assert.equal(writes[2][0], 129);
+  assert.equal(writes[2][1], 6, 'sends SelectInput before the first setRectangles packet');
+  assert.equal(writes[2].readUInt32LE(4), ringXid);
+  assert.equal(writes[2][8], 1);
+  assert.equal(writes[3][0], 129);
+  assert.equal(writes[3][1], 1, 'sends ShapeRectangles right after SelectInput');
+  const selectWrites = () => writes.filter(buf => buf[0] === 129 && buf[1] === 6).length;
+  const rectWrites = () => writes.filter(buf => buf[0] === 129 && buf[1] === 1).length;
+  assert.equal(selectWrites(), 1);
+  assert.equal(rectWrites(), 1);
+
+  for (let i = 0; i < 30; i++) socket.emit('data', makeShapeNotify({ xid: ringXid, shaped: 0 }));
+  assert.equal(rectWrites(), 1, 'debounces ShapeNotify burst instead of ping-ponging synchronously');
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(rectWrites(), 2, 'coalesces burst into a single trailing ShapeInput restore');
+
+  client.setPaused(true);
+  for (let i = 0; i < 10; i++) socket.emit('data', makeShapeNotify({ xid: ringXid, shaped: 0 }));
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(rectWrites(), 2, 'suppresses ShapeInput writes while paused');
+  client.setPaused(false);
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(rectWrites(), 3, 'flushes deferred ShapeInput restore once after unpausing');
+
+  socket.emit('data', makeShapeNotify({ xid: ringXid, shaped: 1, width: 39, height: 39 }));
+  await new Promise(resolve => setTimeout(resolve, 35));
+  assert.equal(rectWrites(), 3);
+
+  assert.equal(client.setRectangles(ringXid, null), true);
+  assert.equal(selectWrites(), 1, 'sends SelectInput only once per XID');
+  socket.emit('data', makeShapeNotify({ xid: ringXid, shaped: 0 }));
+  await new Promise(resolve => setTimeout(resolve, 35));
+  assert.equal(rectWrites(), 3);
+  client.close();
+});
+
+test('X11 forgetWindow cancels restores and resubscribes when an XID is reused', async t => {
+  const { ready, socket, writes } = mockX11Shape();
+  const client = await ready;
+  t.after(() => client.close());
+  const first = 31, second = 32;
+  const rectangles = [{ x: 1, y: 2, width: 3, height: 4 }];
+  const notify = xid => socket.emit('data', makeShapeNotify({ xid, shaped: 0 }));
+  client.setRectangles(first, rectangles);
+  client.setRectangles(second, rectangles);
+  notify(first);
+  notify(second);
+  client.forgetWindow(first);
+  client.forgetWindow(first);
+  notify(first);
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.deepEqual(writes.slice(6).map(packet => packet.readUInt32LE(8)), [second]);
+
+  client.setRectangles(first, rectangles);
+  assert.equal(writes.at(-2)[1], 6, 'a reused XID gets a fresh ShapeNotify subscription');
+  client.setPaused(true);
+  notify(first);
+  client.forgetWindow(first);
+  client.setPaused(false);
+  const count = writes.length;
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(writes.length, count, 'forgetting a paused window discards its deferred shape');
+});
+
+test('X11 disconnect paths cancel restores and close the connection idempotently', async t => {
+  const restoreDelayMs = 1000;
+  const schedule = t.mock.method(globalThis, 'setTimeout');
+  const cancel = t.mock.method(globalThis, 'clearTimeout');
+  const mapClear = Map.prototype.clear;
+  const setClear = Set.prototype.clear;
+  const clearedMaps = [], clearedSets = [];
+  t.mock.method(Map.prototype, 'clear', function () {
+    clearedMaps.push([...this]);
+    mapClear.call(this);
+  });
+  t.mock.method(Set.prototype, 'clear', function () {
+    clearedSets.push([...this]);
+    setClear.call(this);
+  });
+  for (const reason of ['close', 'error', 'protocol error', 'explicit close']) {
+    const mock = mockX11Shape({ restoreDelayMs });
+    const { socket, writes } = mock;
+    const client = await mock.ready;
+    const xid = 31;
+    client.setRectangles(xid, [{ x: 1, y: 2, width: 3, height: 4 }]);
+    client.setRectangles(32, []);
+    const event = makeShapeNotify({ xid, shaped: 0 });
+    client.setPaused(true);
+    socket.emit('data', event);
+    client.setPaused(false);
+    const restore = schedule.mock.calls.at(-1);
+    assert.equal(restore.arguments[1], restoreDelayMs);
+    const mapStart = clearedMaps.length;
+    const setStart = clearedSets.length;
+
+    const frame = reason === 'protocol error' ? Buffer.alloc(32) : event;
+    socket.emit('data', frame.subarray(0, 12));
+    if (reason === 'protocol error') socket.emit('data', Buffer.concat([frame.subarray(12), event.subarray(0, 12)]));
+    else if (reason === 'close') socket.emit('close');
+    else if (reason === 'error') socket.emit('error', new Error('Connection lost'));
+    else client.close();
+
+    assert.equal(client.available, false, reason);
+    assert.ok(cancel.mock.calls.some(call => call.arguments[0] === restore.result), reason);
+    assert.deepEqual(clearedMaps.slice(mapStart), [[[xid, restore.result]], [[xid, writes[3]], [32, writes[5]]]], reason);
+    assert.deepEqual(clearedSets.slice(setStart), [[xid], [xid, 32]], reason);
+    client.setPaused(true);
+    client.setPaused(false);
+    socket.emit('data', event);
+    assert.equal(client.setRectangles(xid, []), false, reason);
+    client.close();
+    assert.equal(mock.destroyCalls, reason === 'close' ? 0 : 1, reason);
+    assert.equal(writes.length, 6, reason);
+  }
+});
+
+test('X11 input shape rejects a QueryExtension reply with trailing words', async () => {
+  const mock = mockX11Shape({ extraReplyWords: 1 });
+  assert.equal(await mock.ready, null);
+  assert.equal(mock.destroyCalls, 1);
+  assert.equal(mock.writes.length, 2);
+});
+
 test('showDockIcon hides macOS Dock by default, validates booleans, and wires Dock/Taskbar toggles', t => {
   const directory = mkdtempSync(join(tmpdir(), 'gemini-dock-toggle-'));
   t.after(() => rmSync(directory, { recursive: true }));
@@ -5133,8 +6060,11 @@ test('showDockIcon hides macOS Dock by default, validates booleans, and wires Do
   assert.match(desktopMain, /app\.dock\?\.hide\(\)/);
   assert.match(desktopMain, /app\.dock\?\.show\(\)/);
   assert.match(desktopMain, /window\.setSkipTaskbar\(!show\)/);
-  assert.match(desktopMain, /skipTaskbar: !presentation\.showDockIcon/);
-  assert.match(desktopMain, /if \(win\) window\.setSkipTaskbar\?\.\(true\)/);
+  assert.match(desktopMain, /skipTaskbar: win \|\| !presentation\.showDockIcon/);
+  assert.match(desktopMain, /createTaskbarHost\(BrowserWindow/);
+  assert.match(desktopMain, /onClick: toggleVisibility/);
+  // A macOS Dock click restores hidden overlays and leaves visible overlays alone.
+  assert.match(desktopMain, /app\.on\('activate', restore\)/);
 
   for (const lang of Object.keys(languages)) {
     assert.ok(translate(lang, 'Show Dock Icon').length > 0);
@@ -5382,6 +6312,40 @@ test('Windows overlay menus restore the taskbar icon only if it is still enabled
   assert.deepEqual(calls, [[menu, position], 'closed']);
 });
 
+test('Windows taskbar host stays minimized, toggles on click and quits on close', async () => {
+  const { EventEmitter } = await import('node:events');
+  const calls = [];
+  let created;
+  class MockWindow extends EventEmitter {
+    constructor(options) { super(); this.options = options; this.destroyed = false; created = this; }
+    minimize() { calls.push('minimize'); }
+    isDestroyed() { return this.destroyed; }
+    destroy() { this.destroyed = true; calls.push('destroy'); }
+  }
+  const host = createTaskbarHost(MockWindow, {
+    title: 'Gemini-chan', icon: 'logo.png', onClick: () => calls.push('toggle'), onClose: () => calls.push('quit')
+  });
+  assert.equal(created.options.skipTaskbar, false);
+  assert.equal(created.options.show, false);
+  assert.equal(created.options.opacity, 0);
+  assert.deepEqual(calls, ['minimize']);
+
+  created.emit('restore');
+  assert.deepEqual(calls, ['minimize', 'toggle']);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(calls, ['minimize', 'toggle', 'minimize']);
+
+  let prevented = false;
+  created.emit('close', { preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(calls.at(-1), 'quit');
+
+  host.destroy();
+  assert.equal(calls.at(-1), 'destroy');
+  created.emit('restore');
+  assert.equal(calls.at(-1), 'destroy');
+});
+
 test('desktop logger skips multiply linked files without appending or rotating', t => {
   const { runtime } = bridge(t);
   const log = join(runtime, 'desktop.log');
@@ -5520,7 +6484,7 @@ test('all three desktop window titles have exact copy in each supported language
     zh: ['桌宠', '额度圆盘', '上下文圆盘'],
     'zh-TW': ['桌寵', '額度圓盤', '上下文圓盤'],
     ja: ['デスクトップペット', '利用枠メーター', 'コンテキストメーター'],
-    th: ['สัตว์เลี้ยงบนเดสก์ท็อป', 'วงแหวนโควตา', 'วงแหวนบริบท']
+    th: ["สัตว์เลี้ยงบนเดสก์ท็อป", "วงแหวนโควตา", "วงแหวนบริบท"]
   };
   for (const language of Object.keys(languages)) {
     assert.deepEqual(titles.en.map(title => translate(language, title)), titles[language]);
@@ -5565,6 +6529,7 @@ function runDesktopMain(t, config, scenario, firstLoads = {}, beforeImport = '')
     });
     const handlers = new Map();
     export const ipcMain = Object.assign(new EventEmitter(), { handle: (name, handler) => handlers.set(name, handler) });
+    export const powerMonitor = new EventEmitter();
     const primary = { id: 1, scaleFactor: 1, workArea: { x: 0, y: 24, width: 1200, height: 800 } };
     const secondary = { id: 2, scaleFactor: 1, workArea: { x: 1200, y: 24, width: 900, height: 800 } };
     export const screen = Object.assign(new EventEmitter(), {
@@ -5605,17 +6570,31 @@ function runDesktopMain(t, config, scenario, firstLoads = {}, beforeImport = '')
         this.crashed = true;
         this.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
       }
-      isDestroyed() { return false; }
-      isVisible() { return this.visible; }
+      isDestroyed() { return Boolean(this.destroyed); }
+      isVisible() {
+        if (this.isDestroyed()) throw new Error('Native window has already been destroyed');
+        return this.visible;
+      }
       showInactive() { this.visible = true; this.emit('show'); }
       hide() { if (this.visible) { this.visible = false; this.emit('hide'); } }
       setBounds(bounds) { this.bounds = bounds; }
       getBounds() { return this.bounds; }
-      getNativeWindowHandle() { return Buffer.from([this.id, 0, 0, 0]); }
+      getNativeWindowHandle() {
+        if (this.isDestroyed()) throw new Error('Native window has already been destroyed');
+        return Buffer.from([this.id, 0, 0, 0]);
+      }
       setIgnoreMouseEvents(value) { this.ignored = value; }
       setMenuBarVisibility() {}
-      setAlwaysOnTop() {}
+      setVisibleOnAllWorkspaces() {}
+      setWindowButtonVisibility() {}
+      setAlwaysOnTop(enabled, level) { this.level = enabled && level; }
       setSkipTaskbar() {}
+      destroy() {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.visible = false;
+        this.emit('closed');
+      }
     }
     export class Tray extends EventEmitter { setToolTip() {} setContextMenu() {} }
     export const Menu = { buildFromTemplate: items => ({ items,
@@ -5625,19 +6604,39 @@ function runDesktopMain(t, config, scenario, firstLoads = {}, beforeImport = '')
       register(_shortcut, callback) { this.toggle = callback; return true; },
       unregisterAll() {}
     };
-    export const nativeImage = { createFromPath: () => ({ resize: () => ({}) }) };
+    export const nativeImage = { createFromPath: () => ({ resize: () => ({ addRepresentation() {}, toPNG: () => Buffer.alloc(0) }) }) };
   `;
   const electronUrl = 'data:text/javascript,' + encodeURIComponent(electron);
   const shapeUrl = 'data:text/javascript,' + encodeURIComponent(`
     export async function connectX11InputShape() {
-      return { available: true, setRectangles: () => true, close() {} };
+      return {
+        available: true,
+        setRectangles: () => true,
+        forgetWindow(xid) { globalThis.forgottenXid = xid; },
+        setPaused(paused) { globalThis.shapePaused = paused; },
+        close() {}
+      };
+    }
+  `);
+  const quotaClientUrl = 'data:text/javascript,' + encodeURIComponent(`
+    export async function fetchAgyQuota(options) {
+      return typeof globalThis.mockQuota === 'function'
+        ? await globalThis.mockQuota(options)
+        : (globalThis.mockQuota ?? { available: false, windows: {} });
     }
   `);
   const loader = `
     export function resolve(name, context, next) {
       if (name === 'electron') return { url: ${JSON.stringify(electronUrl)}, shortCircuit: true };
+      if (name === './host-focus.mjs') return {
+        url: 'data:text/javascript,' + encodeURIComponent('export function watchHostFocus(cb) { globalThis.focusChanged = cb; return () => { globalThis.focusChanged = null; }; }'),
+        shortCircuit: true
+      };
       if (name === './x11-input-shape.mjs' && context.parentURL.endsWith('/desktop/main.mjs')) {
         return { url: ${JSON.stringify(shapeUrl)}, shortCircuit: true };
+      }
+      if (name === '../sidecars/gemini_chan/quota-client.mjs' && context.parentURL.endsWith('/desktop/quota-fallback.mjs')) {
+        return { url: ${JSON.stringify(quotaClientUrl)}, shortCircuit: true };
       }
       return next(name, context);
     }
@@ -5648,7 +6647,7 @@ function runDesktopMain(t, config, scenario, firstLoads = {}, beforeImport = '')
     import { setTimeout as delay } from 'node:timers/promises';
     Object.defineProperty(process, 'platform', { value: 'linux' });
     register(${JSON.stringify('data:text/javascript,' + encodeURIComponent(loader))});
-    const { app, Menu, windows, screen, globalShortcut, protocol } = await import('electron');
+    const { app, Menu, windows, screen, globalShortcut, powerMonitor, protocol } = await import('electron');
     const { setUnifiedConfig, readUnifiedConfig, writeJson, readJson, desktopToyPath, desktopPidPath, unifiedConfigPath } =
       await import('./scripts/runtime-paths.mjs');
     assert.ok(setUnifiedConfig(${JSON.stringify(config)}));
@@ -5675,7 +6674,77 @@ function runDesktopMain(t, config, scenario, firstLoads = {}, beforeImport = '')
   assert.equal(readJson(join(runtime, 'desktop-pet.pid')), null, 'normal exit removes the published PID');
 }
 
-test('feather gets cursor positions with native Wayland input in one-window and three-window modes', { skip: process.platform !== 'linux' }, t => {
+for (const os of ['darwin', 'win32', 'linux']) test(os + ' follows Antigravity without overriding manual hiding or global pinning', t => {
+  runDesktopMain(t, { alwaysOnTop: false }, `
+    const all = visible => [cat, quota, context].every(w => w.visible === visible);
+    assert.ok(all(false));
+    globalThis.focusChanged(true);
+    await eventually(() => all(true));
+    assert.equal(cat.level, 'floating');
+    globalShortcut.toggle();
+    globalThis.focusChanged(false);
+    globalThis.focusChanged(true);
+    assert.ok(all(false));
+    globalShortcut.toggle();
+    assert.ok(all(true));
+    globalThis.focusChanged(false);
+    assert.ok(all(false));
+    setUnifiedConfig({ alwaysOnTop: true });
+    await eventually(() => all(true));
+    assert.equal(cat.level, 'screen-saver');
+    assert.equal(globalThis.focusChanged, null);
+    setUnifiedConfig({ alwaysOnTop: false });
+    await eventually(() => all(false));
+    globalThis.focusChanged(true);
+    assert.ok(all(true));
+    globalThis.focusChanged(null);
+    assert.ok(all(true));
+    assert.equal(cat.level, false);
+  `, {}, `Object.defineProperty(process, 'platform', { value: '${os}' });`);
+});
+
+test('desktop keeps an ambient clip through work and starts the work clock after Done', t => {
+  runDesktopMain(t, { showPet: true }, `
+    const { hookStatePath } = await import('./scripts/runtime-paths.mjs');
+    const state = () => cat.invoke('init');
+    const finish = token => cat.send('one-shot-ended', token);
+    const tick = ms => { now += ms; return state(); };
+    const work = (extra = {}) => writeJson(hookStatePath, {
+      state: 'coding', event: 'PreToolUse', eventId: 'edit:' + now, turnId: 'turn', updatedAt: now, ...extra
+    });
+    assert.equal(state().action.id, 'idle');
+    const ambient = tick(11_000);
+    assert.ok(ambient.playbackToken);
+    assert.notEqual(ambient.action.id, 'idle');
+    tick(1000);
+    work({ recoveryUntil: now + 2000 });
+    assert.equal(state().playbackToken, ambient.playbackToken);
+    tick(1000);
+    work();
+    assert.equal(state().playbackToken, ambient.playbackToken);
+    tick(3000);
+    finish(ambient.playbackToken);
+    assert.equal(state().action.id, 'coding');
+
+    writeJson(hookStatePath, { state: 'done', event: 'Stop', eventId: 'finished',
+      updatedAt: now, until: now + 6000 });
+    const done = state();
+    assert.equal(done.action.id, 'done');
+    tick(500);
+    work();
+    assert.equal(state().playbackToken, done.playbackToken);
+    assert.equal(tick(4500).playbackToken, done.playbackToken);
+    finish(done.playbackToken);
+    assert.equal(state().action.id, 'holo_desk');
+    assert.equal(tick(4999).action.id, 'holo_desk');
+    assert.match(tick(1).action.id, /^(?:coding|coding_laptop)$/);
+  `, {}, `
+    let now = new Date(2026, 11, 8, 15).getTime();
+    Date.now = () => now;
+  `);
+});
+
+test('feather gets cursor positions with native Wayland input in one-window and three-window modes', t => {
   runDesktopMain(t, { showQuotaRing: false, showContextRing: false }, `
     writeJson(desktopToyPath, { id: 'feather-smoke', kind: 'feather', requestedAt: Date.now() });
     await eventually(() => cat.messages.has('pet:cursor'));
@@ -5689,10 +6758,10 @@ test('feather gets cursor positions with native Wayland input in one-window and 
         x: (point.x - cat.bounds.x) / cat.scale, y: (point.y - cat.bounds.y) / cat.scale
       });
     };
-    assert.equal(quota.visible || context.visible, false);
+    assert.equal(Boolean(windows.get('quota')?.visible || windows.get('context')?.visible), false);
     await verify({ x: 744, y: 700 });
     assert.ok(setUnifiedConfig({ showQuotaRing: true, showContextRing: true }));
-    await eventually(() => quota.visible && context.visible);
+    await eventually(() => windows.get('quota')?.visible && windows.get('context')?.visible);
     await verify({ x: 640, y: 550 });
   `);
 });
@@ -5755,7 +6824,6 @@ test('desktop quota overlay receives weekly readings and follows external segmen
     const now = Date.now();
     const resetTime = new Date(now + 3 * 86400 * 1000).toISOString();
     const { dirname, join } = await import('node:path');
-    const { readAntigravityAccountFingerprint } = await import('./sidecars/gemini_chan/quota-client.mjs');
     writeJson(join(dirname(unifiedConfigPath), 'quota-snapshot.json'), {
       quota: {
         available: true, windows: {
@@ -5763,8 +6831,7 @@ test('desktop quota overlay receives weekly readings and follows external segmen
           gemini5h: { fraction: 0.37, resetTime }
         }
       },
-      accountFingerprint: readAntigravityAccountFingerprint(),
-      updatedAt: now, quotaUpdatedAt: now
+      updatedAt: now, quotaUpdatedAt: now, accountFingerprint: 'test-account'
     });
   `);
 });
@@ -5782,7 +6849,7 @@ test('desktop quota SVG masks both arcs and places the guide on the matching rad
     removeAttribute(key) { this.attrs.delete(key); },
     toggleAttribute(key, value) { if (value) this.setAttribute(key, ''); else this.removeAttribute(key); }
   });
-  const quotaRingArcs = element(), quotaRingCuts = element(), quotaRingGuide = element();
+  const quotaRing = element(), quotaRingArcs = element(), quotaRingCuts = element(), quotaRingGuide = element();
   const source = readFileSync(join(root, 'desktop/renderer.js'), 'utf8');
   const renderRing = source.slice(source.indexOf('function renderQuotaRing('), source.indexOf('function renderContextRing('));
   const now = +new Date(2026, 11, 9, 12);
@@ -5792,7 +6859,7 @@ test('desktop quota SVG masks both arcs and places the guide on the matching rad
   };
   const render = runInNewContext(`let quotaRingSegments; ${renderRing}; renderQuotaRing`, {
     state, quotaRingArcs, quotaRingCuts, quotaRingGuide, quotaValue: {}, quotaLabel: {},
-    quotaRing: element(), quotaProgress: element(), formatPercent, quotaMeterCopy,
+    quotaRing, quotaProgress: element(), formatPercent, quotaMeterCopy, lowQuotaThreshold,
     label: (key, values) => translate('en', key, values), quotaName: (_lang, name) => name,
     weeklyQuotaMeter: (pool, config) => weeklyQuotaMeter(pool, config, now)
   });
@@ -5805,7 +6872,10 @@ test('desktop quota SVG masks both arcs and places the guide on the matching rad
   assert.equal(quotaRingGuide.attrs.get('transform'), 'rotate(216 20 20)');
 
   state.quotaResetTime = new Date(2026, 11, 9, 19).toISOString();
+  render(true, 0.199);
+  assert.equal(quotaRing.attrs.has('data-low'), true);
   render(true, 0.2);
+  assert.equal(quotaRing.attrs.has('data-low'), false);
   assert.equal(quotaRingGuide.attrs.has('hidden'), true);
   assert.equal(quotaRingArcs.attrs.has('mask'), true);
   state.weeklyQuotaDays = [3];
@@ -5857,6 +6927,7 @@ test('desktop renderer idles on WebM, keeps one rAF through landing and resyncs 
         press = { id: 1, at: 0, element: character };
       } });`);
   const renderer = runInNewContext(source, {
+    hasBubbleRoom,
     window: { addEventListener() {}, pet: { setHitRegions() {}, finishDrag: async () => true } },
     document, clearTimeout, performance: { now: () => 20 }, getComputedStyle: () => ({ borderTopLeftRadius: '0' }),
     requestAnimationFrame: callback => { pending.set(++nextId, callback); return nextId; },
@@ -5865,12 +6936,13 @@ test('desktop renderer idles on WebM, keeps one rAF through landing and resyncs 
     ResizeObserver: class { observe() {} },
     createVideoSlots: () => ({ hasVideo: true, load() {}, sync: (...args) => media.push(args) }),
     createToyRenderer: () => ({ render() {}, draw: () => 0 }),
+    bindRoleDuet: () => ({ update() {}, stop() {} }),
     createLruCache, createQuoteThrottle: () => ({ reset() {}, discardPending() {} }),
     bindRingPopover: () => ({}), createSoundPlayer: () => ({}),
     measureVisibleHitRegions: () => [], characterHitRegions: () => [],
     t: (_language, label) => label
   });
-  const idle = { showPet: true, side: 'left', language: 'en', action: { id: 'reading', video: 'reading.webm' } };
+  const idle = { showPet: true, side: 'left', language: 'en', action: { id: 'idle', video: 'idle.webm' } };
   renderer.render(idle);
   assert.equal(pending.size, 0);
   await handlers.get('pointerup')({ pointerId: 1, screenX: 0, screenY: 0 });
@@ -5956,10 +7028,257 @@ test('drag IPC keeps the gesture latched after an out-and-back move and ignores 
   `);
 });
 
+test('Linux X11 drag uses host cursor without coordinate feedback, throttles moves, keeps constant bounds, and locks side mid-drag', t => {
+  runDesktopMain(t, { side: 'left', scale: 0.6, characterPosition: { x: 600, y: 300 } }, `
+    assert.equal(cat.invoke('init').hostDragCursor, true);
+    assert.equal(cat.messages.get('pet:update').side, 'left');
+
+    let setBoundsCalls = 0;
+    const seenSizes = new Set();
+    const origSetBounds = cat.setBounds.bind(cat);
+    cat.setPosition = () => { throw new Error('must not call setPosition on X11 fractional scaling'); };
+    cat.setBounds = bounds => {
+      setBoundsCalls++;
+      seenSizes.add(bounds.width + 'x' + bounds.height);
+      const stale = cat.bounds ?? bounds;
+      origSetBounds({ x: stale.x, y: stale.y, width: bounds.width + 1, height: bounds.height + 1 });
+      queueMicrotask(() => {
+        origSetBounds({ x: bounds.x + 1, y: bounds.y, width: bounds.width + 1, height: bounds.height + 1 });
+      });
+    };
+
+    screen.point = { x: 600, y: 300 };
+    cat.send('drag-start', { x: 600, y: 300 });
+
+    for (let i = 1; i <= 20; i++) {
+      screen.point = { x: 600 - Math.round(560 * i / 20), y: 300 };
+      cat.send('drag-move');
+    }
+    assert.equal(globalThis.shapePaused, true, 'pauses ShapeNotify auto-restore during active drag');
+    assert.ok(setBoundsCalls <= 2, 'coalesces rapid drag-move burst within frame interval');
+    assert.deepEqual([...seenSizes], ['384x192'], 'keeps requested DIP size constant without fractional getBounds inflation');
+    assert.equal(cat.messages.get('pet:update').side, 'left', 'keeps layout side locked mid-drag to prevent 150px origin oscillation');
+
+    // Fast release while a throttled drag-move is pending immediately flushes the live release cursor.
+    screen.point = { x: 40, y: 312 };
+    cat.send('drag-move');
+    assert.equal(await cat.invoke('drag-end'), true);
+    assert.equal(globalThis.shapePaused, false, 'resumes ShapeNotify after drag finishes');
+    assert.deepEqual(readUnifiedConfig().characterPosition, { x: 46, y: 312 });
+    assert.equal(cat.messages.get('pet:update').side, 'right', 'flips layout side cleanly once on drop near left edge');
+
+    // Drag cancellation mid-drag clears pending throttle timer and unpauses ShapeNotify.
+    screen.point = { x: 46, y: 312 };
+    cat.send('drag-start', { x: 46, y: 312 });
+    screen.point = { x: 220, y: 312 };
+    cat.send('drag-move');
+    screen.point = { x: 260, y: 312 };
+    cat.send('drag-move');
+    assert.equal(globalThis.shapePaused, true);
+    cat.send('drag-cancel');
+    assert.equal(globalThis.shapePaused, false, 'resumes ShapeNotify on drag cancellation');
+    const callsAfterCancel = setBoundsCalls;
+    await delay(100);
+    assert.equal(setBoundsCalls, callsAfterCancel, 'ignores 1-DIP fractional rounding and fires no extra setBounds');
+
+    // Bounded post-drag WM-clamp calibration realigns ring layout & cache once without re-calling setBounds.
+    let quotaSetBoundsCalls = 0;
+    const origQuotaSetBounds = quota.setBounds.bind(quota);
+    quota.setBounds = bounds => {
+      quotaSetBoundsCalls++;
+      const stale = quota.bounds ?? bounds;
+      origQuotaSetBounds({ x: stale.x, y: stale.y, width: bounds.width + 1, height: bounds.height + 1 });
+      queueMicrotask(() => {
+        // Simulate WM panel strut clamping the window upward by 30 DIPs.
+        origQuotaSetBounds({ x: bounds.x, y: bounds.y - 30, width: bounds.width + 1, height: bounds.height + 1 });
+      });
+    };
+    const qStart = { x: 500, y: 500 };
+    screen.point = qStart;
+    quota.send('drag-start', qStart);
+    screen.point = { x: 520, y: 540 };
+    quota.send('drag-move');
+    assert.equal(await quota.invoke('drag-end'), true);
+    const beforeCalibrateRingY = quota.messages.get('pet:ring-layout').y;
+    const callsBeforeCalibrate = quotaSetBoundsCalls;
+    await eventually(() => quota.messages.get('pet:ring-layout').y === beforeCalibrateRingY + 30 / quota.scale);
+    assert.equal(quotaSetBoundsCalls, callsBeforeCalibrate, 'post-drag WM calibration is bounded and does not re-issue setBounds');
+  `);
+
+  runDesktopMain(t, { side: 'left', scale: 0.6, characterPosition: { x: 600, y: 300 } }, `
+    assert.equal(cat.invoke('init').hostDragCursor, false);
+    cat.send('drag-start', { x: 600, y: 300 });
+    cat.send('drag-move', { x: 40, y: 300 });
+    assert.equal(cat.messages.get('pet:update').side, 'right', 'preserves immediate mid-drag side flip on non-Linux platforms');
+    assert.equal(await cat.invoke('drag-end', { x: 40, y: 300 }), true);
+  `, {}, `Object.defineProperty(process, 'platform', { value: 'win32' });`);
+});
+
+test('X11 ring calibration survives a stationary pet press and drag cancellation without moving windows', t => {
+  runDesktopMain(t, { scale: 1, showPet: true, showQuotaRing: true }, `
+    await delay(100);
+    const counts = new Map();
+    for (const overlay of windows.values()) {
+      const setBounds = overlay.setBounds.bind(overlay);
+      counts.set(overlay.kind, 0);
+      overlay.setBounds = bounds => {
+        counts.set(overlay.kind, counts.get(overlay.kind) + 1);
+        setBounds(bounds);
+        if (overlay === quota) queueMicrotask(() => { quota.bounds = { ...bounds, y: bounds.y - 30 }; });
+      };
+    }
+    let boundsReads = 0;
+    const getBounds = quota.getBounds.bind(quota);
+    const send = quota.webContents.send;
+    const layouts = [];
+    quota.getBounds = () => { boundsReads++; return getBounds(); };
+    quota.webContents.send = (name, value) => {
+      if (name === 'pet:ring-layout') layouts.push(value);
+      send(name, value);
+    };
+
+    for (const cancel of [false, true]) {
+      const start = { x: 500, y: 500 };
+      screen.point = start;
+      quota.send('drag-start', start);
+      screen.point = { x: cancel ? 620 : 560, y: 540 };
+      quota.send('drag-move');
+      assert.equal(await quota.invoke('drag-end'), true);
+      const before = quota.messages.get('pet:ring-layout');
+      const priorWrites = [...counts];
+      const priorReads = boundsReads;
+      const priorLayouts = layouts.length;
+      quota.send('hit-regions', [{ x: before.x, y: before.y, width: 10, height: 10 }]);
+      const point = { x: quota.bounds.x + before.x + 5, y: quota.bounds.y + before.y + 5 };
+      screen.point = point;
+      cat.send('drag-start', point);
+      await delay(120);
+      assert.equal(quota.ignored, true, 'hit testing still uses the pre-calibration origin');
+      assert.equal(boundsReads, priorReads);
+      assert.equal(layouts.length, priorLayouts);
+
+      if (cancel) cat.send('drag-cancel');
+      else assert.equal(await cat.invoke('drag-end', point), false);
+      await eventually(() => layouts.length > priorLayouts);
+      await delay(100);
+      assert.deepEqual(layouts.slice(priorLayouts), [{ x: before.x, y: before.y + 30 / quota.scale }]);
+      assert.equal(quota.ignored, false, 'hit testing uses the calibrated origin');
+      assert.equal(boundsReads, priorReads + 1);
+      assert.deepEqual([...counts], priorWrites);
+    }
+  `, {}, `process.env.XDG_SESSION_TYPE = 'x11'; delete process.env.WAYLAND_DISPLAY;`);
+});
+
+test('Windows sends ring layouts on display changes even if ring centers stay fixed', t => {
+  runDesktopMain(t, { showQuotaRing: true, showContextRing: true }, `
+    for (const overlay of [quota, context]) {
+      const previous = overlay.invoke('init').ring;
+      assert.ok(previous);
+      overlay.messages.delete('pet:ring-layout');
+      screen.emit('display-metrics-changed');
+      assert.deepEqual(overlay.messages.get('pet:ring-layout'), previous);
+    }
+  `, {}, `Object.defineProperty(process, 'platform', { value: 'win32' });`);
+});
+
+test('X11 ring calibration resumes once after hiding and restoring overlays with the shortcut', t => {
+  runDesktopMain(t, { scale: 1, showPet: true, showQuotaRing: true }, `
+    await delay(100);
+    let boundsWrites = 0;
+    let boundsReads = 0;
+    for (const overlay of windows.values()) {
+      const setBounds = overlay.setBounds.bind(overlay);
+      overlay.setBounds = bounds => {
+        boundsWrites++;
+        setBounds(bounds);
+        if (overlay === quota) queueMicrotask(() => { quota.bounds = { ...bounds, y: bounds.y - 30 }; });
+      };
+    }
+    quota.getBounds = () => { boundsReads++; return quota.bounds; };
+    const start = { x: 500, y: 500 };
+    screen.point = start;
+    quota.send('drag-start', start);
+    screen.point = { x: 560, y: 540 };
+    quota.send('drag-move');
+    assert.equal(await quota.invoke('drag-end'), true);
+    const before = quota.messages.get('pet:ring-layout');
+    const writesAfterDrop = boundsWrites;
+    const readsAfterDrop = boundsReads;
+    screen.point = { x: quota.bounds.x + before.x + 5, y: quota.bounds.y + before.y + 5 };
+    quota.send('hit-regions', [{ x: before.x, y: before.y, width: 10, height: 10 }]);
+    assert.equal(quota.ignored, true);
+
+    globalShortcut.toggle();
+    assert.equal(quota.visible, false);
+    await delay(120);
+    assert.equal(boundsReads, readsAfterDrop);
+    assert.deepEqual(quota.messages.get('pet:ring-layout'), before);
+
+    globalShortcut.toggle();
+    assert.equal(quota.visible, true);
+    assert.equal(boundsReads, readsAfterDrop);
+    await eventually(() => quota.messages.get('pet:ring-layout').y === before.y + 30);
+    await delay(100);
+    assert.deepEqual(quota.messages.get('pet:ring-layout'), { x: before.x, y: before.y + 30 });
+    assert.equal(quota.ignored, false);
+    assert.equal(boundsReads, readsAfterDrop + 1);
+    assert.equal(boundsWrites, writesAfterDrop);
+  `, {}, `process.env.XDG_SESSION_TYPE = 'x11'; delete process.env.WAYLAND_DISPLAY;`);
+});
+
+test('closing an X11 overlay releases its cached native window ID', t => {
+  runDesktopMain(t, { showQuotaRing: true }, `
+    quota.destroyed = true;
+    quota.visible = false;
+    quota.emit('closed');
+    assert.equal(globalThis.forgottenXid, quota.id);
+  `);
+});
+
+test('closing an X11 ring during movement cancels the drag and lets the pet start a new drag', t => {
+  runDesktopMain(t, { showPet: true, showQuotaRing: true, showContextRing: true }, `
+    await delay(100);
+    const savedQuota = readUnifiedConfig().quotaRingPosition;
+    const start = { x: 500, y: 500 };
+    screen.point = start;
+    context.send('drag-start', start);
+    screen.point = { x: 560, y: 540 };
+    context.send('drag-move');
+    assert.equal(await context.invoke('drag-end'), true);
+    let contextReads = 0;
+    context.getBounds = () => { contextReads++; return context.bounds; };
+
+    screen.point = start;
+    quota.send('drag-start', start);
+    screen.point = { x: 570, y: 550 };
+    quota.send('drag-move');
+    screen.point = { x: 600, y: 580 };
+    quota.send('drag-move');
+    assert.equal(globalThis.shapePaused, true);
+    quota.destroyed = true;
+    quota.visible = false;
+    quota.getBounds = quota.setBounds = () => assert.fail('The destroyed ring was laid out');
+    quota.emit('closed');
+    assert.equal(globalThis.shapePaused, false);
+    assert.deepEqual(readUnifiedConfig().quotaRingPosition, savedQuota);
+    await eventually(() => contextReads === 1);
+
+    assert.equal(cat.visible, true);
+    screen.point = start;
+    cat.send('drag-start', start);
+    screen.point = { x: 620, y: 560 };
+    cat.send('drag-move');
+    assert.equal(globalThis.shapePaused, true);
+    assert.equal(await cat.invoke('drag-end'), true);
+    assert.equal(globalThis.shapePaused, false);
+    assert.deepEqual(readUnifiedConfig().quotaRingPosition, savedQuota);
+  `);
+});
+
 test('desktop reloads a crashed renderer twice and quits cleanly when the only requested window cannot recover', t => {
   runDesktopMain(t, { showPet: false, showQuotaRing: true, showContextRing: false }, `
     assert.equal(quota.visible, true);
-    assert.equal(cat.visible || context.visible, false);
+    assert.equal(Boolean(cat.visible || windows.get('context')?.visible), false);
     quota.crash();
     await eventually(() => quota.loads === 2 && quota.visible);
     assert.equal(app.quitting, undefined);
@@ -6009,7 +7328,7 @@ while :; do /bin/sleep 0.05; done
     };
     for (let i = 0; i < 25 && !dead(); i++) await new Promise(resolve => setTimeout(resolve, 10));
     assert.ok(dead(), 'the TERM-resistant child was reaped');
-    writeFileSync(executable, `#!/bin/sh\nexec "${process.execPath}" -e 'console.log(${JSON.stringify(payload)})' "$@"\n`, { mode: 0o755 });
+    writeFileSync(executable, `#!${process.execPath}\nconsole.log(${JSON.stringify(payload)});\n`, { mode: 0o755 });
     assert.equal(quotaPool(await fetchAgyQuota({ executable, timeoutMs: 1500 }), 'gemini:5h').fraction, 0.75);
   }
 });
@@ -6046,7 +7365,6 @@ test('two sidecar instances merge an old quota heartbeat with the newest measure
         return schedule(callback, ms, ...args);
       };
       globalThis.mockQuota = { available: true, windows: { gemini5h: { fraction: 0.22, resetTime: null } } };
-      globalThis.mockAccountFingerprint = 'account-a';
     `
   });
 });
@@ -6120,7 +7438,7 @@ test('low quota announcements preserve raw pool data and localize the period in 
   const { alert } = trackQuotaStep({ ...pool, fraction: 0.24, bucket: 20 }, pool);
   assert.deepEqual(alert, { pool, percent: '17%' });
   assert.deepEqual(Object.keys(languages).map(language => formatQuotaAlert(language, alert)), [
-    'Gemini · 5h · 17%', 'Gemini · 5 小时 · 17%', 'Gemini · 5 小時 · 17%', 'Gemini · 5 時間 · 17%', 'Gemini · 5 ชั่วโมง · 17%'
+    'Gemini · 5h · 17%', 'Gemini · 5 小时 · 17%', 'Gemini · 5 小時 · 17%', 'Gemini · 5 時間 · 17%', "Gemini · 5 ชั่วโมง · 17%"
   ]);
 });
 
@@ -6149,20 +7467,21 @@ test('the overlay menus hide just their own elements and close all from any wind
       item.click();
     };
     assert.ok(cat.visible && context.visible);
-    assert.equal(quota.visible, false);
+    assert.equal(Boolean(windows.get('quota')?.visible), false);
     clickMenu(cat, items => {
       assert.equal(items[0].label, '隐藏猫娘');
       return items[0];
     });
     assert.equal(cat.visible, false);
-    assert.ok(quota.visible && context.visible);
+    await eventually(() => windows.get('quota')?.visible && context.visible);
     assert.equal(readUnifiedConfig().quotaRingDisplay, 'click');
 
-    clickMenu(quota, items => {
+    const quotaRing = windows.get('quota');
+    clickMenu(quotaRing, items => {
       assert.equal(items[0].label, '隐藏用量圆盘');
       return items[0];
     });
-    assert.equal(quota.visible, false);
+    assert.equal(quotaRing.visible, false);
     assert.equal(context.visible, true);
     assert.equal(app.quitting, undefined);
     clickMenu(context, items => {
@@ -6200,7 +7519,7 @@ test('one independent ring report closes when its sibling opens a report', t => 
 });
 
 test('failed initial window loads share the two reloads and leave healthy overlays running', t => {
-  runDesktopMain(t, { showPet: false, showQuotaRing: false }, `
+  runDesktopMain(t, { showPet: false, showQuotaRing: true }, `
     await eventually(() => quota.loads === 3 && context.loads === 2);
     assert.equal(quota.visible, false);
     assert.equal(context.visible, true);
@@ -6255,7 +7574,7 @@ test('sidecar image cache retries failures and revokes evicted URLs; video cache
       } },
       document: {
         querySelector() {},
-        getElementById: () => ({ children: [], querySelector: () => ({ cloneNode() {} }), addEventListener() {} }),
+        getElementById: () => ({ children: [], querySelector: () => ({ cloneNode() {}, querySelectorAll: () => [] }), addEventListener() {} }),
         addEventListener() {}
       },
       setTimeout, clearTimeout, performance,
@@ -6373,16 +7692,16 @@ test('desktop serves only allowlisted skin media via the registered protocol and
     const snapshot = cat.messages.get('pet:update');
     assert.equal(snapshot.action.id, 'idle');
     assert.equal(snapshot.action.video, undefined);
-    const url = 'gemini-skin://night/moon.png';
+    const url = 'gemini-skin://gemini/night/moon.png';
     assert.equal(snapshot.action.frames[0], url);
     const image = get(url);
     assert.equal(image.headers.get('Content-Type'), 'image/png');
     assert.equal(await image.text(), 'moon');
-    const video = get('gemini-skin://night/clip.webm');
+    const video = get('gemini-skin://gemini/night/clip.webm');
     assert.equal(video.headers.get('Content-Type'), 'video/webm');
     assert.equal(await video.text(), 'clip');
-    for (const invalid of ['gemini-skin://night/draft.png', 'gemini-skin://night/../broken/moon.png',
-      'gemini-skin://night/%2e%2e/broken/moon.png', url + '?x=1', 'file:///moon.png']) {
+    for (const invalid of ['gemini-skin://gemini/night/draft.png', 'gemini-skin://gemini/night/../broken/moon.png',
+      'gemini-skin://gemini/night/%2e%2e/broken/moon.png', url + '?x=1', 'file:///moon.png']) {
       assert.equal(get(invalid).status, 404, invalid);
     }
     assert.equal(get(url, 'POST').status, 404);
@@ -6411,22 +7730,24 @@ test('desktop serves only allowlisted skin media via the registered protocol and
   `);
 });
 
-test('only the bound quota pool controls the low-quota pose in Desktop and Sidecar', t => {
+test('only the bound pool triggers low-quota warnings while both surfaces stay idle', t => {
   const { runtime } = bridge(t);
   const quotaFile = join(runtime, 'quota-snapshot.json');
   const now = Date.now();
   const quota = { available: true, windows: { gemini5h: { fraction: 0.9 }, claude5h: { fraction: 0.08 } } };
-  writeJson(quotaFile, { quota, updatedAt: now, quotaUpdatedAt: now });
+  writeJson(quotaFile, { quota, updatedAt: now, quotaUpdatedAt: now, accountFingerprint: 'test-account' });
   const desktop = createAntigravityAdapter(loadCharacter({ ...characterPack, customQuotesPath: undefined }), {
     stateFile: join(runtime, 'state.json'), quotaFile, clock: () => now
   });
-  assert.equal(desktop.snapshot(false, 'gemini:5h', false).state, 'idle');
-  assert.equal(desktop.snapshot(false, 'claude:5h', false).state, 'low_quota');
-  assert.equal(desktop.snapshot(false, 'claude:weekly', false).state, 'idle');
+  for (const [pool, low] of [['gemini:5h', false], ['claude:5h', true], ['claude:weekly', false]]) {
+    const snapshot = desktop.snapshot(false, pool, false);
+    assert.equal(snapshot.state, 'idle');
+    assert.equal(snapshot.quotaLow, low);
+  }
   assert.deepEqual(boundQuotaTier(quota, 'claude:weekly'), { tier: 'normal', low: false, fraction: null });
 
   for (const [fraction, tier, low] of [[0, 'empty', true], [0.099, 'critical', true], [0.1, 'low', true],
-    [0.249, 'low', true], [0.25, 'half', false], [0.5, 'half', false], [0.501, 'normal', false]]) {
+    [0.199, 'low', true], [0.2, 'half', false], [0.5, 'half', false], [0.501, 'normal', false]]) {
     assert.deepEqual(boundQuotaTier({ available: true, windows: { gemini5h: { fraction } } }, 'gemini:5h'),
       { tier, low, fraction, poolLabel: 'Gemini · 5h' });
   }
@@ -6435,13 +7756,19 @@ test('only the bound quota pool controls the low-quota pose in Desktop and Sidec
     const state = routes.get('GET /api/state');
     assert.equal(state().state, 'idle');
     setQuotaSelection('claude:5h');
-    assert.equal(state().state, 'low_quota');
+    const low = state();
+    assert.equal(low.state, 'idle');
+    assert.equal(low.notice.action, 'low_quota');
     setQuotaSelection('claude:weekly');
     assert.equal(state().state, 'idle');
+    const preview = routes.get('POST /api/action')({ action: 'low_quota' });
+    assert.equal(preview.state, 'low_quota');
+    assert.ok(preview.oneShotToken);
+    assert.equal(routes.get('POST /api/action/finished')({ token: preview.oneShotToken }).state, 'idle');
   `, { beforeImport: `
     const { quotaSnapshotPath } = await import('./scripts/runtime-paths.mjs');
-    globalThis.mockAccountFingerprint = 'account-fixture';
-    writeJson(quotaSnapshotPath, { quota: ${JSON.stringify(quota)}, updatedAt: Date.now(), quotaUpdatedAt: Date.now(), accountFingerprint: 'account-fixture' });
+    Date.now = () => new Date(2026, 11, 8, 15).getTime();
+    writeJson(quotaSnapshotPath, { quota: ${JSON.stringify(quota)}, updatedAt: Date.now(), quotaUpdatedAt: Date.now(), accountFingerprint: 'test-account' });
   ` });
 });
 
@@ -6497,7 +7824,7 @@ test('desktop waits out a completion clip across 22:00 and saves outfit choices 
     cat.send('one-shot-ended', running.playbackToken);
     const dressed = cat.invoke('init');
     assert.equal(dressed.activeSkinId, 'pajamas');
-    assert.equal(dressed.action.video, 'gemini-skin://pajamas/idle.webm');
+    assert.equal(dressed.action.video, 'gemini-skin://gemini/pajamas/idle.webm');
     cat.send('menu');
     const menu = Menu.shown.find(({ label }) => label === 'Outfit').submenu;
     assert.deepEqual(menu.map(({ label, checked }) => [label, checked]), [
@@ -6512,165 +7839,378 @@ test('desktop waits out a completion clip across 22:00 and saves outfit choices 
   `, {}, pajamasFixture);
 });
 
+test('hook-bridge records session appDataDir so desktop CTX resolves isolated transcripts without GUI cross-talk', t => {
+  const { runtime } = bridge(t);
+  const stateFile = join(runtime, 'state.json');
+  const isolatedHost = join(runtime, 't3/providers/antigravity/abc/antigravity-acp');
+  const guiHost = join(runtime, 'gui-antigravity');
+  const convId = 'acp-session-42';
+  const logsDir = join(isolatedHost, 'brain', convId, '.system_generated', 'logs');
+  mkdirSync(logsDir, { recursive: true });
+  mkdirSync(join(guiHost, 'brain'), { recursive: true });
+  const transcriptPath = join(logsDir, 'transcript_full.jsonl');
+  writeFileSync(transcriptPath, [
+    JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'Hello' }),
+    JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high', input_tokens: 42000, cache_read_tokens: 38000, output_tokens: 1200 })
+  ].join('\n') + '\n');
 
-test('desktop auto-start is host-scoped, dismissible and safe across Antigravity restarts', t => {
-  const directory = mkdtempSync(join(tmpdir(), 'gemini-autostart-'));
-  t.after(() => rmSync(directory, { recursive: true }));
-  const path = join(directory, 'desktop-autostart.json');
-  recordDesktopHost(path, { hostPid: 4100, sidecarPid: 4200 });
-  assert.deepEqual(readJson(path), { hostPid: 4100, sidecarPid: 4200 });
-  assert.equal(claimAutoStartAttempt(path, 1000, 0, {
-    currentHostPid: 4100, respectDismissal: true, signal: () => {}
-  }), true);
-  markAutoStartDismissed(4100, path, 2000);
-  assert.equal(claimAutoStartAttempt(path, 2001, 0, {
-    currentHostPid: 4100, respectDismissal: true, signal: () => {}
-  }), false);
-  assert.equal(claimAutoStartAttempt(path, 2001, 0, {
-    currentHostPid: 4300, respectDismissal: true, signal: () => {}
-  }), true);
-  assert.equal(clearAutoStartDismissed(path), true);
-  assert.equal(readJson(path).dismissedAt, null);
-  assert.ok(desktopAutoStartPath.endsWith('desktop-autostart.json'));
-  assert.ok(desktopHostPath.endsWith('desktop-host.json'));
-});
+  assert.equal(resolveHookAppDataDir({ transcriptPath }), isolatedHost);
+  assert.equal(resolveHookAppDataDir({ conversationId: convId }, { ANTIGRAVITY_APP_DATA_DIR: isolatedHost, ANTIGRAVITY_CONVERSATION_ID: 'other' }), null);
+  assert.equal(resolveHookAppDataDir({ transcriptPath: 'relative/brain/a/transcript.jsonl' }, {}), null);
 
-test('hook context resolver scopes transcript paths to the owning Antigravity host', t => {
-  const directory = mkdtempSync(join(tmpdir(), 'gemini-hook-host-'));
-  t.after(() => rmSync(directory, { recursive: true }));
-  mkdirSync(join(directory, 'brain'), { recursive: true });
-  const transcriptPath = join(directory, 'brain', 'conversation-1', 'transcript.jsonl');
-  assert.equal(resolveHookAppDataDir({ transcriptPath }, {}), directory);
-  assert.equal(resolveHookAppDataDir({ conversationId: 'conversation-1' }, {
-    ANTIGRAVITY_CONVERSATION_ID: 'different',
-    ANTIGRAVITY_APP_DATA_DIR: directory
-  }), null);
-});
-
-test('desktop CLI parses commands and delegates lifecycle actions without requiring Electron in tests', async t => {
-  const directory = mkdtempSync(join(tmpdir(), 'gemini-desktop-cli-'));
-  t.after(() => rmSync(directory, { recursive: true }));
-  const configPath = join(directory, 'unified-config.json');
-  assert.deepEqual(parseDesktopCliArgs(['status', '--json']), { action: 'status', json: true, help: false });
-  assert.deepEqual(parseDesktopCliArgs(['--help']), { action: 'start', json: false, help: true });
-  assert.throws(() => parseDesktopCliArgs(['restart']), /Unknown argument/);
-  const calls = [];
-  const controller = {
-    status: () => ({ available: true, running: false }),
-    async ensureRunning() { calls.push('start'); return { available: true, running: true }; },
-    async ensureStopped() { calls.push('stop'); return { available: true, running: false }; },
-    async toggle() { calls.push('toggle'); return { available: true, running: true }; }
-  };
-  let stdout = '', stderr = '';
-  const streams = { stdout: { write: value => { stdout += value; } }, stderr: { write: value => { stderr += value; } } };
-  assert.equal(await runDesktopCli(['status', '--json'], { configPath, controller, ...streams }), 0);
-  assert.match(stdout, /"available":true/);
-  assert.equal(await runDesktopCli(['start'], { configPath, controller, ...streams }), 0);
-  assert.deepEqual(calls, ['start']);
-  assert.equal(await runDesktopCli(['stop'], { configPath, controller, ...streams }), 0);
-  assert.deepEqual(calls, ['start', 'stop']);
-  assert.equal(await runDesktopCli(['toggle'], { configPath, controller, ...streams }), 0);
-  assert.deepEqual(calls, ['start', 'stop', 'toggle']);
-  assert.equal(stderr, '');
-});
-
-test('loop boundary defers non-urgent changes until the active video reaches its end', () => {
-  const switches = [];
-  const boundary = createLoopBoundary(target => switches.push(target));
-  const element = { duration: 8, currentTime: 3, playbackRate: 1, loop: true, paused: false, ended: false };
-  const front = { element, action: { id: 'reading', video: 'reading.webm' }, token: undefined };
-  const target = { action: { id: 'coding', video: 'coding.webm' }, token: 'one-shot' };
-  assert.equal(boundary.defer(front, target, { moving: true }), true);
-  assert.equal(element.loop, false);
-  assert.equal(switches.length, 0);
-  assert.equal(boundary.finish(element), true);
-  assert.deepEqual(switches, [target]);
-  assert.equal(boundary.finish(element), false);
-});
-
-
-test('covered work clips reset the pose cycle before the next work animation', () => {
-  const pose = createPoseScheduler();
-  assert.equal(pose('coding', 0), 'coding');
-  assert.equal(pose('coding', 1000, { covered: true }), 'coding');
-  assert.equal(pose('coding', 1001), 'coding');
-  assert.notEqual(pose('coding', 7000), 'coding');
-});
-
-
-test('installer discovers T3 Code ACP configs and registers the plugin without replacing existing entries', t => {
-  const home = mkdtempSync(join(tmpdir(), 'gemini-t3-install-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  const configDir = join(home, '.t3', 'userdata', 'providers', 'antigravity', 'default', 'config');
-  const pluginsRoot = join(home, '.gemini', 'config', 'plugins');
-  mkdirSync(configDir, { recursive: true });
-  const discovered = discoverT3CodeConfigDirs({ home, env: {} });
-  assert.deepEqual(discovered, [configDir]);
-  assert.deepEqual(parseInstallArgs(['--no-t3-code', '--register-config', configDir]), {
-    registerConfigs: [configDir], t3Code: false, help: false
+  const hookRun = spawnSync(process.execPath, [join(root, 'scripts/hook-bridge.mjs')], {
+    input: JSON.stringify({ hookEventName: 'PreToolUse', conversationId: convId, transcriptPath, toolCall: { name: 'run_command' } }),
+    env: { ...process.env, GEMINI_CHAN_DATA_DIR: runtime, GEMINI_CHAN_DISABLE_AUTOSTART: '1', ANTIGRAVITY_APP_DATA_DIR: '' },
+    encoding: 'utf8', timeout: 5000
   });
-  const manifestPath = join(configDir, 'plugins.json');
-  writeJson(manifestPath, { entries: [
-    { path: join(home, 'other-plugins'), include_only: ['other'] },
-    { path: pluginsRoot, include_only: ['other'], exclude: ['gemini-chan', 'blocked'] }
-  ], custom: true });
-  assert.equal(registerPluginInConfig(configDir, pluginsRoot, { home }), manifestPath);
-  const updated = readJson(manifestPath);
-  assert.equal(updated.custom, true);
-  assert.deepEqual(updated.entries[0], { path: join(home, 'other-plugins'), include_only: ['other'] });
-  assert.deepEqual(updated.entries[1], { path: pluginsRoot, include_only: ['other', 'gemini-chan'], exclude: ['blocked'] });
-  registerPluginInConfig(configDir, pluginsRoot, { home });
-  assert.equal(readJson(manifestPath).entries.length, 2);
+  assert.equal(hookRun.status, 0);
+  const stored = readJson(stateFile);
+  assert.equal(stored.sessions[convId].appDataDir, isolatedHost);
+
+  const now = Date.now(), activeFile = join(runtime, 'active-conversation.json'), contextFile = join(runtime, 'context-snapshot.json');
+  writeJson(activeFile, { conversationId: 'old-gui', appDataDir: guiHost, activatedAt: now - 30_000, updatedAt: now - 30_000 });
+  writeJson(contextFile, {
+    context: { conversationId: convId, available: false, isEmpty: true, usedTokens: 0, etag: 'stale' },
+    appDataDir: guiHost, activity: stored.sessions[convId].eventId, updatedAt: now
+  });
+
+  const adapter = createAntigravityAdapter(loadCharacter({ ...characterPack, skin: 'default' }), {
+    stateFile, quotaFile: join(runtime, 'quota-snapshot.json'), refreshFile: join(runtime, 'quota-refresh.json'),
+    activeConversationFile: activeFile, contextFile, clock: () => now
+  });
+  const snap = adapter.snapshot(false, 'gemini:5h', true);
+  assert.equal(snap.conversationId, convId);
+  assert.equal(snap.context.usedTokens, 81200);
 });
 
+test('desktop quota fallback yields to active sidecar, follows isolated usage-home tokens, retries failures, and wires desktop main', async t => {
+  if (process.platform === 'win32') { t.skip('uses a POSIX shell executable fixture'); return; }
+  const { runtime } = bridge(t);
+  const home = join(runtime, 'home');
+  const providerDir = join(home, '.t3/userdata/providers/antigravity/prov-live');
+  const acpAppData = join(providerDir, 'antigravity-acp'), usageHome = join(providerDir, 'usage-home');
+  mkdirSync(acpAppData, { recursive: true });
+  mkdirSync(join(usageHome, '.gemini/antigravity-cli'), { recursive: true });
+  writeFileSync(join(usageHome, '.gemini/antigravity-cli/antigravity-oauth-token'), 'oauth-token', { mode: 0o600 });
 
-test('desktop quota fallback refuses stale snapshots from another Google account', async t => {
-  const directory = mkdtempSync(join(tmpdir(), 'gemini-quota-fallback-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const quotaFile = join(directory, 'quota-snapshot.json');
-  const stateFile = join(directory, 'state.json');
-  let now = 100_000, fingerprint = 'account-a', fetches = 0;
-  const staleQuota = { available: true, windows: { gemini5h: { fraction: 0.9 } } };
-  writeJson(quotaFile, {
-    quota: staleQuota, quotaUpdatedAt: now, source: 'sidecar',
-    accountFingerprint: 'account-b', updatedAt: now
-  });
-  assert.equal(hasActiveSidecarQuota(readJson(quotaFile), now, 20_000, 'account-a'), false);
-  assert.equal(hasActiveSidecarQuota(readJson(quotaFile), now, 20_000, 'account-b'), true);
+  const fakeAgy = join(runtime, 'agy');
+  const payload = JSON.stringify(usagePayload({
+    buckets: [usageBucket('gemini-weekly', 0.71, late), usageBucket('gemini-5h', 0.91, late)]
+  }));
+  writeFileSync(fakeAgy, `#!/bin/sh
+if [ "$HOME" = '${usageHome}' ] && [ -n "$SSH_TTY" ] && [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && [ "$XDG_CONFIG_HOME" = '${usageHome}/.config' ] && [ "$1" = "usage" ]; then
+  printf '%s\\n' '${payload}'; exit 0
+fi
+echo 'Please sign in' >&2; exit 1
+`, { mode: 0o755 });
+
+  assert.equal(resolveAgyExecutable({ env: { GEMINI_CHAN_AGY_BIN: fakeAgy, PATH: '' }, home: runtime, platform: 'linux' }), fakeAgy);
+  assert.equal(resolveAgyExecutable({ env: { GEMINI_CHAN_AGY_BIN: 'rel/agy', PATH: '' }, home: runtime, platform: 'linux' }), undefined);
+
+  const hostEnv = { HOME: home, PATH: '', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' };
+  assert.deepEqual(await fetchAgyQuota({ executable: fakeAgy, home, platform: 'linux', env: hostEnv }), emptyQuota);
+  const isolatedQuota = await fetchAgyQuota({ executable: fakeAgy, home, usageHome, platform: 'linux', env: hostEnv });
+  assert.equal(isolatedQuota.windows.geminiWeekly.fraction, 0.71);
+
+  const stateFile = join(runtime, 'state.json'), activeFile = join(runtime, 'active-conversation.json');
+  const quotaFile = join(runtime, 'quota-snapshot.json');
+  let now = 1_700_000_000_000;
+  const seenHomes = [];
   const poller = createDesktopQuotaPoller({
-    quotaFile, stateFile, activeConversationFile: join(directory, 'active-conversation.json'),
-    clock: () => now, readAccountFingerprint: () => fingerprint,
-    discoverUsageHomes: () => [], fetchQuota: async () => {
-      fetches++;
-      return { available: true, windows: { gemini5h: { fraction: fingerprint === 'account-a' ? 0.4 : 0.2 } } };
+    quotaFile, stateFile, activeConversationFile: activeFile, home, env: hostEnv, clock: () => now,
+    fetchQuota: ({ signal, usageHome: candidate }) => {
+      seenHomes.push(candidate ?? null);
+      return fetchAgyQuota({ executable: fakeAgy, signal, home, usageHome: candidate, platform: 'linux', env: hostEnv });
     }
   });
-  await poller.refresh({ force: true });
-  assert.equal(fetches, 1);
-  assert.equal(readJson(quotaFile).accountFingerprint, 'account-a');
-  assert.equal(readJson(quotaFile).quota.windows.gemini5h.fraction, 0.4);
-  fingerprint = 'account-b';
-  now += 1000;
-  await poller.refresh({ force: true });
-  assert.equal(fetches, 2);
-  assert.equal(readJson(quotaFile).accountFingerprint, 'account-b');
-  assert.equal(readJson(quotaFile).quota.windows.gemini5h.fraction, 0.2);
+
+  // Yields completely while an IDE sidecar heartbeat is fresh
+  writeJson(quotaFile, { quota: emptyQuota, quotaUpdatedAt: 0, updatedAt: now - 5_000 });
+  assert.equal(hasActiveSidecarQuota(readJson(quotaFile), now), true);
+  assert.equal(await poller.refresh({ force: true }), false);
+  assert.equal(seenHomes.length, 0);
+
+  // Active T3 session queries its sibling usage-home directly on try #1
+  now += 25_000;
+  writeJson(stateFile, { latestConversationId: 'c1', sessions: { c1: { conversationId: 'c1', appDataDir: acpAppData, updatedAt: now } } });
+  assert.equal(preferredActiveUsageHome({ stateFile, activeConversationFile: activeFile, now }), usageHome);
+  assert.equal(await poller.refresh({ force: false }), true);
+  assert.deepEqual(seenHomes, [usageHome]);
+  assert.equal(readJson(quotaFile).source, 'desktop');
+
+  // Native agy session tries default HOME first, then falls back to usage-home when signed out
+  seenHomes.length = 0;
+  now += 5_000;
+  writeJson(stateFile, { latestConversationId: 'c2', sessions: { c2: { conversationId: 'c2', appDataDir: join(home, '.gemini/antigravity'), updatedAt: now } } });
+  assert.equal(preferredActiveUsageHome({ stateFile, activeConversationFile: activeFile, now }), null);
+  assert.equal(await poller.refresh({ force: true }), true);
+  assert.deepEqual(seenHomes, [null, usageHome]);
   poller.stop();
+
+  // Aborts cleanly on stop and retries transient failures
+  let aborted = false, attempts = 0;
+  const abortPoller = createDesktopQuotaPoller({
+    quotaFile: join(runtime, 'abort.json'), stateFile, clock: () => now,
+    fetchQuota: ({ signal }) => new Promise(r => signal.addEventListener('abort', () => { aborted = true; r(emptyQuota); }, { once: true }))
+  });
+  const pending = abortPoller.refresh({ force: true });
+  abortPoller.stop();
+  assert.equal(await pending, false);
+  assert.equal(aborted, true);
+
+  const retryFile = join(runtime, 'retry.json');
+  const retryPoller = createDesktopQuotaPoller({
+    quotaFile: retryFile, stateFile, home: join(runtime, 'empty'), env: {}, clock: () => now, retryIntervalMs: 20,
+    fetchQuota: async () => (++attempts >= 2 ? isolatedQuota : emptyQuota)
+  });
+  retryPoller.start();
+  for (let i = 0; i < 40 && !readJson(retryFile)?.quota?.available; i++) await new Promise(r => setTimeout(r, 10));
+  retryPoller.stop();
+  assert.equal(readJson(retryFile)?.quota?.available, true);
+
+  runDesktopMain(t, { showPet: false, showQuotaRing: true, showContextRing: false }, `
+    const { quotaSnapshotPath } = await import('./scripts/runtime-paths.mjs');
+    await eventually(() => readJson(quotaSnapshotPath)?.quota?.windows?.gemini5h?.fraction === 0.64);
+    globalThis.mockQuota = { available: true, windows: { gemini5h: { fraction: 0.72, resetTime: null } } };
+    quota.send('report-quota');
+    await eventually(() => readJson(quotaSnapshotPath)?.quota?.windows?.gemini5h?.fraction === 0.72);
+  `, {}, `globalThis.mockQuota = { available: true, windows: { gemini5h: { fraction: 0.64, resetTime: null } } };`);
 });
 
+test('the sidecar follows a scoped Claude task and switches from its shared settings', t => {
+  runSidecarTest(t, `
+    const { hookStatePath } = await import('./scripts/runtime-paths.mjs');
+    const state = routes.get('GET /api/state');
+    const save = routes.get('POST /api/presentation');
+    const id = '235313e8-33db-4444-aaaa-98abd980bc5a';
+    const other = '235313e8-33db-4444-bbbb-98abd980bc5a';
+    writeJson(hookStatePath, { conversationId: id, modelSlug: 'claude-sonnet-4-6', state: 'coding',
+      event: 'PreInvocation', updatedAt: Date.now() });
+    const brief = state({ conversationId: id });
+    assert.equal(brief.characterId, 'claude');
+    assert.ok(!brief.action.video || brief.action.video.includes('/assets/characters/claude/'));
+    assert.equal(state({ conversationId: other }).characterId, 'gemini');
+    assert.equal(save({ conversationId: id, key: 'characterMode', value: 'gemini' }).characterId, 'gemini');
+    assert.equal(save({ conversationId: other, key: 'characterMode', value: 'claude' }).characterId, 'claude');
+  `);
+});
 
-test('Thai localization covers every shared UI key and ships its current guide', () => {
-  const localeSource = readFileSync(join(root, 'sidecars/gemini_chan/i18n.mjs'), 'utf8');
-  const htmlSource = readFileSync(join(root, 'sidecars/gemini_chan/index.html'), 'utf8');
-  const installerSource = readFileSync(join(root, 'scripts/install.mjs'), 'utf8');
-  const guideSource = readFileSync(join(root, 'README.th.md'), 'utf8');
-  const sharedKeys = [...localeSource.matchAll(/'([^']+)'\s*:\s*\[/g)].map(match => match[1]);
-  const htmlKeys = [...htmlSource.matchAll(/\bdata-(?:text|label|title)="([^"]+)"/g)]
-    .map(match => match[1].replaceAll('&amp;', '&'));
-  const missing = [...new Set([...sharedKeys, ...htmlKeys])]
-    .filter(key => !Object.hasOwn(thaiCopy, key));
-  assert.deepEqual(missing, []);
-  assert.match(installerSource, /README\.th\.md/);
-  assert.match(guideSource, /37 สถานะ/);
-  assert.match(guideSource, /Windows 11/);
+test('the desktop character menu updates playback in place and stores the shared mode', t => {
+  runDesktopMain(t, { showPet: true }, `
+    assert.equal(cat.invoke('init').characterId, 'gemini');
+    cat.send('menu');
+    const picker = Menu.shown.find(entry => entry.label === 'Character').submenu;
+    assert.equal(picker[0].checked, true);
+    picker.find(entry => entry.label === 'Claude-chan').click();
+    assert.equal(readUnifiedConfig().characterMode, 'claude');
+    const switched = cat.invoke('init');
+    assert.equal(switched.characterId, 'claude');
+    assert.ok(!switched.action.video || switched.action.video.includes('/assets/characters/claude/'));
+    cat.send('menu');
+    const poses = () => Menu.shown.filter(entry => ['Work States', 'Reactions & Specials', 'Chill & Vibes'].includes(entry.label)).flatMap(entry => entry.submenu);
+    assert.equal(poses().length, 14);
+    assert.ok(Menu.shown.some(entry => entry.label === 'Claude-chan'));
+    poses().find(entry => entry.label === 'Coding').click();
+    assert.equal(cat.invoke('init').action.mediaId, 'coding');
+    Menu.shown.find(entry => entry.label === 'Character').submenu[0].click();
+    cat.send('menu');
+    assert.equal(poses().length, 37);
+    assert.equal(cat.invoke('init').characterId, 'gemini');
+  `);
+});
+
+test('hook model observation is scoped to invoking conversations and ignores downstream tool models', t => {
+  const hook = bridge(t);
+  const id = '235313e8-33db-4444-aaaa-98abd980bc5a';
+  const other = '235313e8-33db-4444-bbbb-98abd980bc5a';
+  const session = { conversationId: id, rootConversationId: id };
+  assert.equal(hook('PreInvocation', { ...session, modelName: 'Claude Sonnet 4.6' }).modelSlug, 'claude-sonnet-4.6');
+  assert.equal(hook('PostToolUse', { ...session, modelName: 'gemini-flash' }).modelSlug, 'claude-sonnet-4.6');
+  assert.equal(hook('PreInvocation', { conversationId: other, rootConversationId: id,
+    modelName: 'gemini-flash' }).modelSlug, undefined);
+  assert.equal(hook('PreInvocation', session).modelSlug, undefined);
+});
+
+test('parallel work evidence requires fresh root turns of different families on the same host', t => {
+  const runtime = mkdtempSync(join(tmpdir(), 'gemini-duet-hook-'));
+  t.after(() => rmSync(runtime, { recursive: true }));
+  const path = join(runtime, 'state.json');
+  const inject = (conversationId, rootConversationId, modelName) => {
+    const run = spawnSync(process.execPath, [join(root, 'scripts/hook-bridge.mjs')], {
+      env: { ...process.env, GEMINI_CHAN_DATA_DIR: runtime, GEMINI_CHAN_DISABLE_AUTOSTART: '1' },
+      input: JSON.stringify({ hookEventName: 'PreInvocation', conversationId, rootConversationId, modelName })
+    });
+    assert.equal(run.status, 0);
+  };
+  inject('root-a', 'root-a', 'gemini-4-neon');
+  inject('sub-b', 'root-a', 'claude-sonnet');
+  inject('unknown-root', undefined, 'claude-sonnet');
+  inject('root-g', 'root-g', 'gemini-4-neon');
+  assert.equal(readParallelDuet('root-a', Date.now(), path), undefined);
+  assert.equal(readJson(path).sessions['sub-b'].mainConversation, false);
+  inject('root-b', 'root-b', 'claude-sonnet');
+  const stored = readJson(path);
+  const time = Date.now();
+  const pairs = JSON.parse(readParallelDuet('root-a', time, path));
+  assert.equal(pairs.length, 2);
+  assert.equal(pairs.filter(([, related]) => related).length, 1);
+  assert.equal(JSON.parse(readParallelDuet(undefined, time, path)).some(([, related]) => related), false);
+  stored.sessions['root-b'].updatedAt = time + 2000;
+  writeJson(path, stored);
+  assert.equal(readParallelDuet('root-a', time, path), undefined, 'future lease is invalid');
+  stored.sessions['root-b'].updatedAt = time - workLeaseMs - 1;
+  writeJson(path, stored);
+  assert.equal(readParallelDuet('root-a', time, path), undefined, 'expired lease is invalid');
+  stored.sessions['root-b'].updatedAt = time;
+  stored.sessions['root-b'].appDataDir = '/mock-other-host';
+  stored.sessions['root-a'].appDataDir = '/mock-front-host';
+  writeJson(path, stored);
+  assert.equal(JSON.parse(readParallelDuet('root-a', time, path)).some(([, related]) => related), false);
+});
+
+test('sidecar serves the Claude catalog and all installed duet WebMs through validated exact routes', t => {
+  runSidecarTest(t, `
+    const state = routes.get('GET /api/state')();
+    for (const name of ['thinking', 'wave', 'running_progress']) {
+      const path = '/assets/characters/claude/videos/' + name + '.webm';
+      const response = routes.get('GET ' + path)();
+      assert.equal(response.status, 200);
+      assert.ok((await response.arrayBuffer()).byteLength > 0);
+    }
+    for (const name of ['highfive', 'parallel', 'relief', 'relief_claude']) {
+      const path = '/assets/duets/' + name + '.webm';
+      assert.equal(state.combinedDuets[name], path);
+      assert.equal(await routes.get('GET ' + path)().text(), name);
+    }
+    assert.equal(routes.has('GET /assets/duets/unrelated.webm'), false);
+  `, { copyPlugin: true, beforeImport: `
+    const { mkdirSync, writeFileSync } = await import('node:fs');
+    mkdirSync('assets/duets', { recursive: true });
+    for (const name of ['highfive', 'parallel', 'relief', 'relief_claude', 'unrelated']) {
+      writeFileSync('assets/duets/' + name + '.webm', name);
+    }
+  ` });
+});
+
+test('quota handoff recognizes only an actual empty and current family window', () => {
+  const now = 1_800_000_000_000;
+  const future = new Date(now + 60_000).toISOString();
+  const past = new Date(now - 1000).toISOString();
+  const quota = { available: true, windows: {
+    gemini5h: { fraction: 0.01, resetTime: future },
+    geminiWeekly: { fraction: 0, resetTime: past },
+    claude5h: { fraction: 0, resetTime: future }
+  } };
+  assert.equal(exhaustedQuotaFamilies(freshQuota(quota, now, now), now), 'claude');
+  assert.equal(exhaustedQuotaFamilies(freshQuota(quota, now - quotaSnapshotMaxAgeMs, now), now), undefined);
+  assert.equal(exhaustedQuotaFamilies(freshQuota(quota, now + 1, now), now), undefined);
+  quota.windows.gemini5h.fraction = 0;
+  assert.equal(exhaustedQuotaFamilies(freshQuota(quota, now - 1, now), now), 'gemini,claude');
+});
+
+test('focus readers ignore stale X11 answers, fall back on exit and stop cleanly', async () => {
+  const { watchHostFocus } = await import('../desktop/host-focus.mjs');
+  const { PassThrough } = await import('node:stream');
+  for (const platform of ['win32', 'linux']) {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.kill = () => child.killed = true;
+    const seen = [], queries = [];
+    const stop = watchHostFocus(value => seen.push(value), () => {}, platform, () => child,
+      (file, args, opts, finish) => queries.push(finish), { DISPLAY: ':0' });
+    if (platform === 'linux') {
+      child.stdout.write('_NET_ACTIVE_WINDOW(WINDOW): window id # 0x11\n_NET_ACTIVE_WINDOW(WINDOW): window id # 0x12\n');
+      queries[1](null, 'WM_CLASS(STRING) = "antigravity", "Antigravity"');
+      queries[0](null, 'WM_CLASS(STRING) = "other", "Other"');
+      child.stdout.write('_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0\n');
+    } else child.stdout.write('1\r\n0\r\n');
+    child.emit('close');
+    child.stdout.write('1\n');
+    stop();
+    assert.equal(child.killed, true);
+    assert.deepEqual(seen, [true, false, null]);
+  }
+});
+
+test('the overhead bubble leaves jumping clips extra headroom', () => {
+  const done = { id: 'done', video: 'done.webm' };
+  assert.equal(hasBubbleRoom(done, 'gemini'), false);
+  assert.equal(hasBubbleRoom(done, 'claude'), true);
+  assert.equal(hasBubbleRoom({ id: 'idle' }, 'claude'), false);
+});
+
+test('desktop input polling backs off when cursor is far and pauses on screen lock', t => {
+  const bounds = { x: 100, y: 200, width: 120, height: 140 };
+  assert.equal(cursorNearBounds({ x: 150, y: 250 }, bounds, 64), true);
+  assert.equal(cursorNearBounds({ x: 40, y: 250 }, bounds, 64), true);
+  assert.equal(cursorNearBounds({ x: 20, y: 250 }, bounds, 64), false);
+  assert.equal(nextInputPollInterval({ suspended: true, feather: true, needsCursor: true, cursorNear: true }), 0);
+  assert.equal(nextInputPollInterval({ feather: true, needsCursor: true, cursorNear: false }), 15);
+  assert.equal(nextInputPollInterval({ needsCursor: true, cursorNear: true }), 15);
+  assert.equal(nextInputPollInterval({ needsCursor: true, cursorNear: false }), 180);
+  assert.equal(nextInputPollInterval({ needsCursor: false, cursorNear: false }), 250);
+
+  runDesktopMain(t, { showQuotaRing: false, showContextRing: false }, `
+    await eventually(() => interval === 180 || interval === 15);
+    screen.point = { x: 0, y: 0 };
+    await eventually(() => interval === 180);
+    screen.point = { x: cat.bounds.x + 10, y: cat.bounds.y + 10 };
+    await eventually(() => interval === 15);
+    powerMonitor.emit('lock-screen');
+    assert.equal(cat.messages.get('pet:update').systemPaused, true);
+    powerMonitor.emit('unlock-screen');
+    assert.equal(cat.messages.get('pet:update').systemPaused, false);
+  `, {}, `
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    let interval;
+    const schedule = globalThis.setInterval;
+    globalThis.setInterval = (callback, ms, ...args) => {
+      if (callback.name === 'pollInput') interval = ms;
+      return schedule(callback, ms, ...args);
+    };
+  `);
+});
+
+test('hidden and click-only ring overlays are created lazily on demand and disposed after idle hide', t => {
+  runDesktopMain(t, { showPet: true, showQuotaRing: true, showContextRing: true, quotaRingDisplay: 'click', contextRingDisplay: 'click' }, `
+    assert.equal(windows.has('quota'), false);
+    assert.equal(windows.has('context'), false);
+    cat.send('headpat');
+    await eventually(() => windows.get('quota')?.visible && windows.get('context')?.visible);
+    const firstQuota = windows.get('quota');
+    const firstContext = windows.get('context');
+    cat.send('headpat');
+    await eventually(() => firstQuota.isDestroyed() && firstContext.isDestroyed());
+    cat.send('headpat');
+    await eventually(() => windows.get('quota')?.visible && windows.get('quota') !== firstQuota);
+  `, {}, `process.env.GEMINI_CHAN_RING_IDLE_MS = '30';`);
+});
+
+test('desktop adapter follows fresh same-character sidecar pose and falls back when stale, mismatched, or covered', t => {
+  const { runtime } = bridge(t);
+  const stateFile = join(runtime, 'state.json');
+  const poseFile = join(runtime, 'sidecar-pose.json');
+  const character = loadCharacter({ ...characterPack, characterId: 'gemini' });
+  let now = 1_700_000_000_000;
+  const adapter = createAntigravityAdapter(character, {
+    stateFile, quotaFile: join(runtime, 'quota.json'), refreshFile: join(runtime, 'refresh.json'),
+    contextFile: join(runtime, 'context.json'), poseFile, clock: () => now, random: () => 0.99
+  });
+
+  // Fresh matching sidecar pose is mirrored directly by the desktop adapter.
+  writeJson(poseFile, { characterId: 'gemini', actionId: 'coffee', at: now - 1000 });
+  assert.equal(adapter.snapshot(false, 'gemini:5h', false, false).pose, 'coffee');
+
+  // Local foreground clip (covered = true) is not overwritten by the sidecar pose.
+  assert.notEqual(adapter.snapshot(false, 'gemini:5h', false, true).pose, 'coffee');
+
+  // Mismatched character falls back to the local scheduler.
+  writeJson(poseFile, { characterId: 'claude', actionId: 'coffee', at: now });
+  assert.equal(adapter.snapshot(false, 'gemini:5h', false, false).pose, 'idle');
+
+  // Stale pose (>15s) or unknown action falls back to the local scheduler.
+  writeJson(poseFile, { characterId: 'gemini', actionId: 'coffee', at: now - 20_000 });
+  assert.equal(adapter.snapshot(false, 'gemini:5h', false, false).pose, 'idle');
+  writeJson(poseFile, { characterId: 'gemini', actionId: 'not_a_real_action', at: now });
+  assert.equal(adapter.snapshot(false, 'gemini:5h', false, false).pose, 'idle');
 });

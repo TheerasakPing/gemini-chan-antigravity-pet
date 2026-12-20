@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { discoverSkinPacks, readSkinMedia, resolveActiveSkinId, resolveCharacterAssets } from '../scripts/asset-resolver.mjs';
+import { discoverSkinPacks, readSkinMedia, resolveActiveSkinId, resolveCharacterAssets, sameFile } from '../scripts/asset-resolver.mjs';
 import { readUnifiedConfig, setUnifiedConfig } from '../scripts/runtime-paths.mjs';
 
 function fixture(t) {
@@ -27,6 +27,18 @@ function fixture(t) {
   const discover = () => discoverSkinPacks(skins, message => warnings.push(message));
   return { root, skins, framesDir, videosDir, pack, discover, warnings };
 }
+
+test('Windows file identity fallback tolerates unstable file indexes but rejects changed metadata', () => {
+  const original = {
+    dev: 1n, ino: 10n, size: 100n, mtimeMs: 200, ctimeMs: 300,
+    birthtimeMs: 400, nlink: 1, mode: 0o100644
+  };
+  const reopened = { ...original, dev: 0n, ino: 11n };
+  assert.equal(sameFile(original, reopened, 'win32'), true);
+  assert.equal(sameFile(original, { ...reopened, size: 101n }, 'win32'), false);
+  assert.equal(sameFile(original, { ...reopened, mtimeMs: 202 }, 'win32'), false);
+  assert.equal(sameFile(original, reopened, 'linux'), process.platform === 'win32');
+});
 
 test('both surfaces allowlist only media referenced by known actions across all skins', t => {
   const { framesDir, videosDir, pack, discover } = fixture(t);
@@ -56,7 +68,7 @@ test('both surfaces allowlist only media referenced by known actions across all 
   ]);
   assert.equal(sidecar.fallbackFrame, '/assets/states/idle_01.png');
   assert.equal(desktop.fallbackFrame, pathToFileURL(join(framesDir, 'idle_01.png')).href);
-  const skinUrl = route => route.replace('/packs/skins/', 'gemini-skin://');
+  const skinUrl = route => route.replace('/packs/skins/', 'gemini-skin://gemini/');
   for (const [index, action] of sidecar.actions.entries()) {
     const url = route => route && (route.startsWith('/packs/') ? skinUrl(route)
       : pathToFileURL(sidecar.staticRoutes.get(route)).href);

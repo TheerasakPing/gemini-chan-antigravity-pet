@@ -2,65 +2,75 @@ import { execFile } from 'node:child_process';
 import { accessSync, constants, readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
-import { join, posix, win32 } from 'node:path';
+import { posix, win32 } from 'node:path';
 import { emptyQuota, parseQuota } from './quota.mjs';
 
 // execFile's own timeout sends one signal. A child can catch it or leave its
 // output pipes open, so enforce a second deadline independently of its callback.
-function execFileWithDeadline(command, args, { timeout, ...options }) {
+function execFileWithDeadline(command, args, { timeout, signal, ...options }) {
   return new Promise((resolve, reject) => {
-    let expired = false;
-    let forceTimer;
+    if (signal?.aborted) {
+      reject(Object.assign(new Error('Quota command aborted'), { killed: true, code: 'ABORT_ERR' }));
+      return;
+    }
+    let terminatedError, forceTimer;
     const timeoutError = Object.assign(new Error('Quota command timed out'), { killed: true, code: 'ETIMEDOUT' });
+    const abortError = Object.assign(new Error('Quota command aborted'), { killed: true, code: 'ABORT_ERR' });
+    const terminate = reason => {
+      if (terminatedError) return;
+      terminatedError = reason;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      try { child.kill('SIGTERM'); } catch {}
+      forceTimer = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        reject(terminatedError);
+      }, 250);
+    };
+    const onAbort = () => terminate(abortError);
     const child = execFile(command, args, options, (error, stdout, stderr) => {
       clearTimeout(timer);
       clearTimeout(forceTimer);
-      if (expired) reject(timeoutError);
+      signal?.removeEventListener('abort', onAbort);
+      if (terminatedError) reject(terminatedError);
       else if (error) {
         if (stderr && !error.stderr) error.stderr = stderr;
         reject(error);
       }
       else resolve({ stdout });
     });
-    const timer = setTimeout(() => {
-      expired = true;
-      try { child.kill('SIGTERM'); } catch {}
-      forceTimer = setTimeout(() => {
-        try { child.kill('SIGKILL'); } catch {}
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        reject(timeoutError);
-      }, 250);
-    }, timeout);
+    const timer = setTimeout(() => terminate(timeoutError), timeout);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
 /**
- * Returns a one-way fingerprint of the account currently selected in the
- * Antigravity desktop host. Never returns or persists the email or credential
- * scope itself. An empty string means the host exposes no readable identity.
+ * Returns a one-way fingerprint of the account selected in the Antigravity host.
+ * Raw account identifiers and credential scopes are never persisted.
  */
 export function readAntigravityAccountFingerprint({
   env = process.env, home = homedir(), platform = process.platform, appDataDir
 } = {}) {
+  const path = platform === 'win32' ? win32 : posix;
   const directory = appDataDir ?? (platform === 'darwin'
-    ? join(home, 'Library', 'Application Support', 'Antigravity')
+    ? path.join(home, 'Library', 'Application Support', 'Antigravity')
     : platform === 'win32'
-      ? join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'Antigravity')
-      : join(env.XDG_CONFIG_HOME || join(home, '.config'), 'Antigravity'));
+      ? path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Antigravity')
+      : path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'Antigravity'));
   let username = '';
   let credentialScope = '';
   try {
-    const storage = JSON.parse(readFileSync(join(directory, 'app_storage.json'), 'utf8'));
+    const storage = JSON.parse(readFileSync(path.join(directory, 'app_storage.json'), 'utf8'));
     if (typeof storage?.['agy.onboarding.lastLoginUsername'] === 'string') {
       username = storage['agy.onboarding.lastLoginUsername'].trim().toLowerCase();
     }
   } catch {}
-  try {
-    credentialScope = readFileSync(join(directory, 'credential-user-scope'), 'utf8').trim();
-  } catch {}
+  try { credentialScope = readFileSync(path.join(directory, 'credential-user-scope'), 'utf8').trim(); }
+  catch {}
   if (!username && !credentialScope) return '';
-  return createHash('sha256').update(`${username}\0${credentialScope}`).digest('hex');
+  return createHash('sha256').update(username + String.fromCharCode(0) + credentialScope).digest('hex');
 }
 
 const childEnvKeys = new Set([
@@ -92,6 +102,15 @@ export function resolveAgyExecutable({
   env = process.env, home = homedir(), platform = process.platform
 } = {}) {
   const windows = platform === 'win32';
+  const configured = typeof env.GEMINI_CHAN_AGY_BIN === 'string' ? env.GEMINI_CHAN_AGY_BIN.trim() : '';
+  if (isAbsolutePath(configured, platform)) {
+    try {
+      if (statSync(configured).isFile()) {
+        accessSync(configured, windows ? constants.F_OK : constants.X_OK);
+        return configured;
+      }
+    } catch {}
+  }
   const { join } = windows ? win32 : posix;
   const name = windows ? 'agy.exe' : 'agy';
   const pathDirs = absolutePathEntries(env.PATH ?? (windows ? env.Path : undefined), windows ? ';' : ':', platform);
@@ -102,7 +121,8 @@ export function resolveAgyExecutable({
     ].filter(Boolean)
     : isAbsolutePath(home, platform) ? [join(home, '.local', 'bin')] : [];
   const fallbacks = platform === 'darwin' ? ['/opt/homebrew/bin', '/usr/local/bin']
-    : platform === 'linux' ? ['/usr/local/bin'] : [];
+    : platform === 'linux' ? ['/usr/local/bin']
+      : windows && isAbsolutePath(home, platform) ? [join(home, '.gemini', 'bin')] : [];
   for (const directory of new Set([...defaults, ...pathDirs, ...fallbacks])) {
     const candidate = join(directory, name);
     try {
@@ -115,22 +135,36 @@ export function resolveAgyExecutable({
 }
 
 export async function fetchAgyQuota({
-  executable, runFile = execFileWithDeadline, timeoutMs, env = process.env, home = homedir(), platform = process.platform
+  executable, runFile = execFileWithDeadline, timeoutMs, signal, usageHome, env = process.env, home = homedir(), platform = process.platform
 } = {}) {
   const command = executable ?? resolveAgyExecutable({ env, home, platform });
   if (!isAbsolutePath(command, platform)) return emptyQuota;
   const windows = platform === 'win32';
-  const { dirname } = windows ? win32 : posix;
+  const { dirname, join } = windows ? win32 : posix;
   const separator = windows ? ';' : ':';
   const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) =>
     childEnvKeys.has(windows ? key.toUpperCase() : key)));
+  if (isAbsolutePath(usageHome, platform)) {
+    childEnv.HOME = usageHome;
+    if (windows) childEnv.USERPROFILE = usageHome;
+    childEnv.XDG_CONFIG_HOME = join(usageHome, '.config');
+    childEnv.XDG_CACHE_HOME = join(usageHome, '.cache');
+    childEnv.XDG_DATA_HOME = join(usageHome, '.local', 'share');
+    childEnv.XDG_STATE_HOME = join(usageHome, '.local', 'state');
+    // Force agy's token store to read <usageHome>/.gemini/antigravity-cli/antigravity-oauth-token
+    // directly instead of querying or blocking on the host desktop session's global OS keyring.
+    childEnv.SSH_TTY = '/dev/pts/0';
+    childEnv.SSH_CONNECTION = '127.0.0.1 0 127.0.0.1 22';
+    delete childEnv.DBUS_SESSION_BUS_ADDRESS;
+  }
   const pathDirs = absolutePathEntries(env.PATH ?? (windows ? env.Path : undefined), separator, platform);
   const commandDir = dirname(command);
   if (isAbsolutePath(commandDir, platform) && !pathDirs.includes(commandDir)) pathDirs.push(commandDir);
   childEnv.PATH = pathDirs.join(separator);
+  childEnv.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
   try {
     const { stdout } = await runFile(command, ['usage', '--json'], {
-      env: childEnv, timeout: timeoutMs ?? 15_000, maxBuffer: 256 * 1024, windowsHide: true
+      env: childEnv, timeout: timeoutMs ?? 15_000, signal, maxBuffer: 256 * 1024, windowsHide: true
     });
     return parseQuota(JSON.parse(stdout));
   } catch (error) {
@@ -141,7 +175,7 @@ export async function fetchAgyQuota({
     if (!unsupportedUsage) return emptyQuota;
     try {
       const { stdout } = await runFile(command, ['-p', '/usage', '--output-format', 'json'], {
-        env: childEnv, timeout: timeoutMs ?? 45_000, maxBuffer: 512 * 1024, windowsHide: true
+        env: childEnv, timeout: timeoutMs ?? 45_000, signal, maxBuffer: 512 * 1024, windowsHide: true
       });
       return parseQuota(JSON.parse(stdout));
     } catch {

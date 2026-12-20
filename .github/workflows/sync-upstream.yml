@@ -1,4 +1,4 @@
-name: Sync upstream into our fork
+﻿name: Sync upstream into our fork
 
 on:
   push:

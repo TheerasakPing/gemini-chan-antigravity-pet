@@ -45,13 +45,13 @@ const localizedWork = {
     wrench: '等等，螺絲還差半圈！', sweat: '一件一件來嘛～',
     holo_desk: '等等，爪子還在鍵盤上！', holo_panels: '等等，我在排面板呢！'
   },
-  th: thaiWorkPokes,
   ja: {
     coding: 'コーディング中だよ、つつかないで〜。', thinking: 'しーっ、考え中なの。',
     searching: '手がかり見つけた！ ちょっと待ってね。', reading: '読んでるところだから、ちょっと待って〜。',
     wrench: '待って、ネジはあと半回し！', sweat: 'ひとつずつね〜。',
     holo_desk: '待って、肉球はキーボードの上！', holo_panels: 'パネルを並べてるから待ってね！'
-  }
+  },
+  th: thaiWorkPokes
 };
 
 const toyReplies = {

@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, isAbsolute, join } from 'node:path';
-import { createPoseScheduler, isWorkRecovering, isWorkPhase, leasedWork } from '../../scripts/pose-scheduler.mjs';
+import { createPoseScheduler, isWorkRecovering, isWorkPhase, leasedWork, workRotation } from '../../scripts/pose-scheduler.mjs';
 import { createContextEngine } from '../../scripts/context-engine.mjs';
 import {
   contextSnapshotPath, customQuotesPath, hookStatePath, isConversationId, quotaRefreshPath, quotaSnapshotPath,
-  readActiveConversation, readContextSnapshot, readConversationAppData, readHookState, readJson, writeJson
+  readActiveConversation, readContextSnapshot, readConversationAppData, readHookState, readJson, readParallelDuet, writeJson
 } from '../../scripts/runtime-paths.mjs';
 import { createHookOneShots, createIdleCycle } from '../../sidecars/gemini_chan/idle.mjs';
-import { boundQuotaTier, freshQuota, quotaPool } from '../../sidecars/gemini_chan/quota.mjs';
+import { boundQuotaTier, exhaustedQuotaFamilies, freshQuota, quotaPool } from '../../sidecars/gemini_chan/quota.mjs';
 import { createQuotePicker } from '../../sidecars/gemini_chan/quotes.mjs';
 import { trackQuotaStep } from '../quota.mjs';
 
@@ -17,7 +17,7 @@ export const characterPack = {
   name: 'Gemini-chan',
   actionsPath: join(root, 'sidecars/gemini_chan/actions.json'),
   quotesPath: join(root, 'sidecars/gemini_chan/quotes.json'),
-  localizedQuotesPaths: Object.fromEntries(['zh', 'zh-TW', 'ja', 'th'].map(language => [
+  localizedQuotesPaths: Object.fromEntries(['zh', 'zh-TW', 'ja'].map(language => [
     language, join(root, 'sidecars/gemini_chan', 'quotes-' + language + '.json')
   ])),
   framesDir: join(root, 'assets/states'),
@@ -28,7 +28,7 @@ export const characterPack = {
 export function createAntigravityAdapter(character, {
   stateFile = hookStatePath, quotaFile = quotaSnapshotPath, refreshFile = quotaRefreshPath,
   clock = Date.now, random = Math.random, activeConversationFile = join(dirname(stateFile), 'active-conversation.json'),
-  contextFile = contextSnapshotPath,
+  contextFile = contextSnapshotPath, poseFile = join(dirname(stateFile), 'sidecar-pose.json'),
   readContext
 } = {}) {
   const contextEngine = createContextEngine({ clock });
@@ -60,21 +60,35 @@ export function createAntigravityAdapter(character, {
   let lastWorkAt = 0;
   let quotaBaseline;
 
-  const pickers = Object.fromEntries(Object.entries(character.quoteBooks ?? { en: character.quotes })
-    .map(([language, quotes]) => [language, createQuotePicker(quotes, random)]));
+  let rotation;
+  let actionIds = new Set();
+  let pickers;
+  function setCharacter(pack) {
+    character = pack;
+    pickers = Object.fromEntries(Object.entries(pack.quoteBooks ?? { en: pack.quotes })
+      .map(([language, quotes]) => [language, createQuotePicker(quotes, random)]));
+    schedulePose = createPoseScheduler();
+    setActions(pack.actions, pack.variants);
+  }
+  function setActions(actions, variants = []) {
+    idleState.setActions(actions);
+    actionIds = new Set([...actions, ...variants].map(action => action.id));
+    rotation = character.characterId ? workRotation(character.characterId, [...actions, ...variants]) : undefined;
+  }
+  setCharacter(character);
   return {
     followLabel: 'Auto · Follow Antigravity',
     idleAction: 'idle',
-    setActions: idleState.setActions,
+    setActions, setCharacter,
     petAction: 'petting',
     pickQuote: (id, ambient, language) => (pickers[language] ?? pickers.en)(id, ambient),
     interact() { activityAt = clock(); },
-    coverPose() { schedulePose = createPoseScheduler(); },
     finishOneShot: token => hookOneShots.finish(token),
+    coverPose() { schedulePose('idle', clock(), { covered: true }); },
     refreshQuotas() {
       writeJson(refreshFile, { id: randomUUID(), requestedAt: clock() });
     },
-    snapshot(ambientChatter, quotaSelection = 'gemini:5h', showContext = true, covered = false) {
+    snapshot(ambientChatter, quotaSelection = 'gemini:5h', showContext = true, covered = false, resolvePack) {
       const now = clock();
       const foreground = readActiveConversation(activeConversationFile, undefined, now);
       const hook = readHookState(stateFile, activeConversationFile, now, foreground);
@@ -84,6 +98,9 @@ export function createAntigravityAdapter(character, {
         lastWorkAt = 0;
         schedulePose = createPoseScheduler();
       }
+      const context = showContext || resolvePack ? contextFor(hook, now) : null;
+      const pack = resolvePack?.(context, hook, conversationId);
+      if (pack && pack !== character) setCharacter(pack);
       const hookWork = leasedWork(hook, now);
       const hookOneShot = hookOneShots.resolve(hook, now);
       const status = readJson(quotaFile);
@@ -103,14 +120,25 @@ export function createAntigravityAdapter(character, {
       else if (hookWork) state = hookWork;
       else if (globalBusy && !(hook?.event === 'Stop' && hook.state === 'error' && now - hook.updatedAt < 6000)) state = 'thinking';
       else {
-        state = idleState(now, lastActivity,
-          ambientChatter, quotaLow);
+        state = idleState(now, lastActivity, ambientChatter, { quotaTier });
       }
       const work = isWorkPhase(state) ? state : null;
       const recovering = isWorkRecovering(hook, now);
       if (work) lastWorkAt = now;
+      const scheduledPose = schedulePose(state, now, { work, recovering, covered, rotation });
+      let pose = scheduledPose;
+      if (!covered && !hookOneShot && !(hook?.errorUntil > now) && poseFile) {
+        const synced = readJson(poseFile);
+        if (synced && typeof synced.actionId === 'string' &&
+            synced.characterId === (character.characterId ?? 'gemini') &&
+            Number.isFinite(synced.at) && now - synced.at >= -5000 && now - synced.at <= 15_000 &&
+            actionIds.has(synced.actionId)) {
+          pose = synced.actionId;
+        }
+      }
       return {
-        state, work, hasActiveWork: Boolean(hookWork || work), conversationId, pose: schedulePose(state, now, { work, recovering, covered }),
+        state, work, hasActiveWork: Boolean(hookWork || work), conversationId,
+        pose,
         hookOneShotToken: state === hookOneShot?.state ? hookOneShot.token : undefined,
         errorUntil: hook?.errorUntil, resetUntil: recent?.resetUntil, event: hook?.event, eventId: hook?.eventId, activityAt: lastActivity,
         turnId: hookWork ? hook.turnId : undefined,
@@ -118,9 +146,14 @@ export function createAntigravityAdapter(character, {
         bubbleEvents: hook?.bubbleEvents,
         activityHookAt: hookWork || ['done', 'proud', 'spin', 'error'].includes(hook?.state)
           ? hook.updatedAt : undefined,
-        context: showContext ? contextFor(hook, now) : null,
+        context: showContext ? context : null,
         quota, primaryPool, quotaLow, quotaTier, recovering,
-        quotaAlert: primaryPool?.fraction < 0.25 ? step.alert : undefined
+        duetChildConversation: hook?.mainConversation === false,
+        parallelDuet: readParallelDuet(conversationId, now, stateFile),
+        duetInferredConversation: foreground === undefined,
+        duetInferredWork: foreground === undefined && hook?.mainConversation === true && Boolean(hookWork),
+        exhaustedDuetFamilies: exhaustedQuotaFamilies(quota, now),
+        quotaAlert: quotaLow ? step.alert : undefined
       };
     }
   };
