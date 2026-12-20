@@ -1,9 +1,10 @@
 import https from 'node:https';
 import { readJson, unifiedConfigPath, updateCachePath, withFileLock, writeJson } from '../../scripts/runtime-paths.mjs';
 
-const repository = 'OrangeOrcaDraws/gemini-chan-antigravity-pet';
-const latestReleaseUrl = 'https://api.github.com/repos/' + repository + '/releases/latest';
-const releasePage = 'https://github.com/' + repository + '/releases/tag/';
+const repository = 'TheerasakPing/gemini-chan-antigravity-pet';
+const upstreamRepository = 'OrangeOrcaDraws/gemini-chan-antigravity-pet';
+const latestReleaseUrl = 'https://api.github.com/repos/' + upstreamRepository + '/releases/latest';
+const releasePage = 'https://github.com/' + upstreamRepository + '/releases/tag/';
 const manifest = new URL('../../plugin.json', import.meta.url);
 export const updateCacheMs = 24 * 60 * 60_000;
 

@@ -302,13 +302,25 @@ function migrateConfig(path, legacyDesktop, stored) {
   });
 }
 
-function sameLock(lock, owner) {
-  const current = statSync(lock, { throwIfNoEntry: false });
-  return current?.ino === owner.ino && current.dev === owner.dev;
+function isWindowsPlatform() {
+  return process.platform === 'win32' || process.env.OS === 'Windows_NT';
 }
 
 function isWindowsLockContention(error) {
-  return process.platform === 'win32' && ['EACCES', 'EPERM', 'EBUSY'].includes(error.code);
+  return isWindowsPlatform() && ['EACCES', 'EPERM', 'EBUSY'].includes(error.code);
+}
+
+function unlinkOwnedLock(lock, ownerToken) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      if (readFileSync(lock, 'utf8') === ownerToken) unlinkSync(lock);
+      return;
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+      if (!isWindowsLockContention(error) || attempt >= 7) throw error;
+      Atomics.wait(lockWait, 0, 0, 5 * (attempt + 1));
+    }
+  }
 }
 
 function reclaimLock(lock) {
@@ -322,7 +334,9 @@ function reclaimLock(lock) {
     } else {
       stale = Date.now() - (Number.isFinite(writtenAt) && writtenAt > 0 ? writtenAt : owner.mtimeMs) > 2000;
     }
-    if (stale && sameLock(lock, owner)) unlinkSync(lock);
+    // Compare the complete owner token before unlinking; Windows file IDs from
+    // path stats and open handles are not consistent across all filesystems.
+    if (stale && readFileSync(lock, 'utf8') === content) unlinkSync(lock);
   } catch (error) {
     if (error.code !== 'ENOENT' && !isWindowsLockContention(error)) throw error;
   }
@@ -345,17 +359,14 @@ export function withFileLock(path, write) {
       Atomics.wait(lockWait, 0, 0, Math.min(5, remaining));
     }
   }
-  const owner = fstatSync(fd);
+  let ownerToken;
   try {
-    writeFileSync(fd, process.pid + ':' + Date.now());
+    ownerToken = process.pid + ':' + Date.now() + ':' + (++writeSequence);
+    writeFileSync(fd, ownerToken);
     return write();
   } finally {
     closeSync(fd);
-    try {
-      if (sameLock(lock, owner)) unlinkSync(lock);
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-    }
+    if (ownerToken) unlinkOwnedLock(lock, ownerToken);
   }
 }
 

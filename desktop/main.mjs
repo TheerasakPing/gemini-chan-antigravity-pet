@@ -151,6 +151,7 @@ async function start() {
   let quotaRowsKey;
   let quotaRows;
   let tray;
+  let taskbarHost;
   let trayMenuKey;
   let updateTimer;
   let inputTimer;
@@ -666,6 +667,7 @@ async function start() {
       placementPending = false;
       place();
     }
+    syncVisibility();
     if (previous.autoMode !== presentation.autoMode || previous.pinned !== presentation.pinned) {
       actionSelectionRevision++;
       clips.cancel(Date.now());
