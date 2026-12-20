@@ -116,20 +116,8 @@ export function createActionPlayback(settings, clock = Date.now, { actions = [],
 
       if (!canRest || state === 'sleeping' || pose !== state || !choices.length) {
         clearAmbient();
-        sleepEdgeToken = ++token;
-        return sleepEdge;
-      }
-
-      if (!canRest || state === 'sleeping' || pose !== state || !choices.length) {
-        clearAmbient();
-        idleBase = undefined;
         if (!this.selected) hookToken = hookOneShotToken;
         return this.selected ?? pose;
-      }
-      if (idleBase !== state) {
-        clearAmbient();
-        warningCycles = 0;
-        idleBase = state;
       }
       if (ambient && (now >= ambient.until || activityHookAt > ambient.startedAt)) clearAmbient();
       nextAmbientAt ??= now + quietPeriod(random);

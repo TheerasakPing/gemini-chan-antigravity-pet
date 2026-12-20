@@ -1,6 +1,6 @@
 :root {
   background: transparent;
-  font-family: "Leelawadee UI", "Noto Sans Thai", Tahoma, system-ui, sans-serif;
+  font-family: system-ui, sans-serif;
   --pink: #D69BB8;
   --focus: #8AB4F8;
   --stage-width: 380px;

@@ -49,7 +49,7 @@ Use the **Antigravity desktop app** with sidecar support, **Node.js 22.12 or lat
 ### 1. Install with the CLI · macOS and Linux
 
 ```sh
-agy plugin install https://github.com/TheerasakPing/gemini-chan-antigravity-pet
+agy plugin install https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet
 ```
 
 Restart Antigravity. In the conversation’s Overview panel, open **Plugins → Gemini-chan** to launch her in the side panel. If the plugin is disabled, run `agy plugin enable gemini-chan` and restart the app.
@@ -59,7 +59,7 @@ Restart Antigravity. In the conversation’s Overview panel, open **Plugins → 
 Copy this into an Antigravity conversation and approve the terminal command when prompted.
 
 ```text
-Install Gemini-chan by running agy plugin install https://github.com/TheerasakPing/gemini-chan-antigravity-pet, then tell me where to open her panel.
+Install Gemini-chan by running agy plugin install https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet, then tell me where to open her panel.
 ```
 
 ### 3. Install from the release ZIP or a local clone
@@ -69,7 +69,7 @@ For **v2.0.0**, extract `gemini-chan-antigravity-pet-v2.0.0.zip` and open a term
 To work from the repository instead, clone it first.
 
 ```sh
-git clone https://github.com/TheerasakPing/gemini-chan-antigravity-pet.git
+git clone https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet.git
 cd gemini-chan-antigravity-pet
 ```
 
@@ -106,7 +106,7 @@ If Gemini-chan stays still on Windows, system **Animation effects** may be off (
 
 ## Desktop Floating Pet (Electron)
 
-Use **Copy desktop install command** in the sidebar when Electron is missing. Paste the command into a terminal to install Electron in `~/.antigravity-gemini-chan/desktop-runtime/`. For a source checkout, run this from the repository root with Node.js 22.12 or later. This fork checks upstream releases for new versions and installs from TheerasakPing/gemini-chan-antigravity-pet.
+Use **Copy desktop install command** in the sidebar when Electron is missing. Paste the command into a terminal to install Electron in `~/.antigravity-gemini-chan/desktop-runtime/`. For a source checkout, run this from the repository root with Node.js 22.12 or later and npm.
 
 ```sh
 node scripts/setup-desktop.mjs

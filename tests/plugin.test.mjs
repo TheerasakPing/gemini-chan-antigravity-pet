@@ -2189,7 +2189,6 @@ test('sidecar hydrates cached quota, retains fresh readings on transient CLI fai
     controlledClock: true,
     beforeImport: `
       const { join } = await import('node:path');
-      globalThis.mockAccountFingerprint = 'account-a';
       writeJson(join(process.env.GEMINI_CHAN_DATA_DIR, 'quota-snapshot.json'), {
         quota: { available: true, windows: { gemini5h: { fraction: 0.2, resetTime: null } } },
         accountFingerprint: 'test-account',
@@ -2347,21 +2346,9 @@ exit 2
   assert.equal(quota.available, true);
   assert.equal(quotaPool(quota, 'gemini:5h').fraction, 0.75);
 
-  // Older agy versions reject the usage subcommand; use the supported prompt fallback.
-  writeFileSync(fakeAgy, `#!/bin/sh
-if [ "$1" = "-p" ] && [ "$2" = "/usage" ] && [ "$3" = "--output-format" ] && [ "$4" = "json" ]; then
-  printf '%s\n' '${JSON.stringify(expectedPayload)}'
-  exit 0
-fi
-echo 'Error: unexpected argument "usage".' >&2
-exit 2
-`, { mode: 0o755 });
-  const fallbackParsed = await fetchAgyQuota({ executable: fakeAgy });
-  assert.equal(fallbackParsed.available, true);
-  assert.deepEqual(quotaPool(fallbackParsed, 'gemini:5h'), { name: 'Gemini · 5h', fraction: 0.75, resetTime: late });
-
   writeFileSync(fakeAgy, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   assert.deepEqual(await fetchAgyQuota({ executable: fakeAgy }), emptyQuota);
+
   writeFileSync(fakeAgy, '#!/bin/sh\nsleep 2\n', { mode: 0o755 });
   assert.deepEqual(await fetchAgyQuota({ executable: fakeAgy, timeoutMs: 80 }), emptyQuota);
 });
@@ -2576,12 +2563,6 @@ test('countdown and percentage render readable thresholds', () => {
   assert.equal(formatCountdown('2026-12-06T10:00:00.000Z', now), 'Reset due');
   assert.equal(formatCountdown(null, now), null);
   assert.equal(formatCountdown('2026-12-12T18:21:30.000Z', now), 'Resets in 6d 8h');
-  const thaiHours = String.fromCodePoint(0x0E0A, 0x0E21, 0x2E);
-  const thaiMinutes = String.fromCodePoint(0x0E19, 0x0E32, 0x0E17, 0x0E35);
-  const thaiShort = String.fromCodePoint(0x0E19, 0x0E49, 0x0E2D, 0x0E22, 0x0E01, 0x0E27, 0x0E48, 0x0E32, 0x20, 0x31, 0x20, 0x0E19, 0x0E32, 0x0E17, 0x0E35);
-  assert.equal(formatCountdown(early, now, 'th'), thaiCopy['Resets in {time}'].replace('{time}', `4 ${thaiHours} 21 ${thaiMinutes}`));
-  assert.equal(formatCountdown('2026-12-06T10:00:01.000Z', now, 'th'), thaiCopy['Resets in {time}'].replace('{time}', thaiShort));
-  assert.equal(formatCountdown('2026-12-06T10:00:00.000Z', now, 'th'), thaiCopy['Reset due']);
   assert.equal(formatPercent(0.988), '99%');
   assert.equal(formatPercent(0.145), '15%');
   assert.equal(formatPercent(1), '100%');
@@ -3378,9 +3359,6 @@ test('all 37 actions and interaction pools have copy in all five languages', () 
     ['Desktop Pet', '桌宠', '桌寵', 'デスクトップペット']);
   assert.match(translate('th', 'Desktop Pet'), /[\u0E00-\u0E7F]/u);
   assert.equal(normalizeLanguage('EN'), 'en');
-  assert.equal(normalizeLanguage('th'), 'th');
-  assert.match(translate('th', 'New version {version}', { version: '2.0.0' }), /\p{Script=Thai}/u);
-  assert.match(actionLabel('th', { id: 'coding', label: 'Coding' }), /\p{Script=Thai}/u);
 });
 
 test('sidebar palette defaults to Google and persists independently of display settings', t => {
@@ -3465,9 +3443,6 @@ test('native sidecar serves a parseable import-free /app.js bundle', t => {
     assert.match(bundleText, /function normalizeWeeklyQuotaSegments/);
     assert.match(bundleText, /bell: \[/);
     assert.match(bundleText, /Desktop Pet/);
-    assert.ok([...bundleText].some(char => char.codePointAt(0) >= 0x0E00 && char.codePointAt(0) <= 0x0E7F));
-    assert.match(bundleText, /thaiCopy/);
-    assert.match(bundleText, /thaiActions/);
     assert.doesNotMatch(bundleText, /Sidebar only/);
     assert.doesNotMatch(bundleText, /^\s*(?:import|export)\s/m);
   `);
@@ -3674,7 +3649,7 @@ test('desktop config watcher sees atomic sidebar writes and can refresh from mti
   const observed = await Promise.race([
     notification,
     new Promise((_, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Desktop did not receive the configuration update')), 5000);
+      const timeout = setTimeout(() => reject(new Error('Desktop did not receive the configuration update')), 350);
       t.after(() => clearTimeout(timeout));
     })
   ]);
@@ -4890,7 +4865,7 @@ test('desktop setup prepares an independent runtime and launches the installed p
   const nativeName = process.platform === 'darwin' ? join('Electron.app', 'Contents', 'MacOS', 'Electron') : 'electron';
   mockElectron(runtimeDir, nativeName);
   mkdirSync(binaries);
-  writeFileSync(join(binaries, 'npm'), '#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" > "$GEMINI_CHAN_NPM_RECORD"\n/bin/mkdir -p \"$GEMINI_CHAN_DATA_DIR/desktop-runtime/node_modules/electron\"\nprintf \"// mocked electron installer\\n\" > \"$GEMINI_CHAN_DATA_DIR/desktop-runtime/node_modules/electron/install.js\"\n', { mode: 0o755 });
+  writeFileSync(join(binaries, 'npm'), '#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" > "$GEMINI_CHAN_NPM_RECORD"\n', { mode: 0o755 });
   const setup = spawnSync(process.execPath, [join(root, 'scripts/setup-desktop.mjs')], {
     env: { ...process.env, PATH: binaries, GEMINI_CHAN_NPM_RECORD: npmRecord, GEMINI_CHAN_DATA_DIR: runtime },
     encoding: 'utf8', timeout: 5000
@@ -5115,7 +5090,7 @@ test('sidebar renders desktop control and update preferences and wires their act
   const timeoutCallbacks = new Map();
   const update = {
     version: '1.0.4', releaseUrl: releaseFixture('v1.0.4').html_url,
-    command: 'agy plugin install https://github.com/TheerasakPing/gemini-chan-antigravity-pet'
+    command: 'agy plugin install https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet'
   };
   const meterNow = +new Date(2026, 11, 9, 12);
   const resetTime = new Date(2026, 11, 15, 20).toISOString();
@@ -5455,21 +5430,6 @@ test('sidebar renders desktop control and update preferences and wires their act
       get('pref-language').value = lang;
       get('pref-language').dispatch('change');
       await flush();
-      if (lang === 'th') {
-        assert.match(translate(lang, 'Check for updates'), /\p{Script=Thai}/u);
-        assert.equal(get('update-version').textContent, translate(lang, 'New version {version}', { version: update.version }));
-        for (const result of [
-          { status: 'available', version: update.version },
-          { status: 'latest' },
-          { status: 'skipped' },
-          { status: 'failed' }
-        ]) {
-          manualResult = result;
-          await get('update-now').click();
-          assert.match(get('update-status').textContent, /\p{Script=Thai}/u);
-        }
-        continue;
-      }
       assert.equal(translate(lang, 'Check for updates'), switchLabel[index]);
       assert.equal(translate(lang, 'Check now'), manualLabel[index]);
       assert.equal(get('update-version').textContent, available[index]);

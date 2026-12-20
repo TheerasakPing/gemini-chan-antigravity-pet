@@ -83,7 +83,6 @@ export function createAntigravityAdapter(character, {
     petAction: 'petting',
     pickQuote: (id, ambient, language) => (pickers[language] ?? pickers.en)(id, ambient),
     interact() { activityAt = clock(); },
-    coverPose() { schedulePose = createPoseScheduler(); },
     finishOneShot: token => hookOneShots.finish(token),
     coverPose() { schedulePose('idle', clock(), { covered: true }); },
     refreshQuotas() {

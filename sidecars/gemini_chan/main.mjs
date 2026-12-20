@@ -442,7 +442,7 @@ function snapshot(data, now = Date.now(), announceEvents = true, context) {
     const until = hook.errorUntil;
     candidate = { id: 'error', key: 'error:' + until, complete: () => { finishedError = until; } };
   } else if (poke && !error) {
-    candidate = { id: poke.id, key: poke.token, interactive: true, complete: () => petPokes.finish(poke.token) };
+    candidate = { id: poke.id, key: poke.token, complete: () => petPokes.finish(poke.token) };
   } else if (manualOneShot) {
     const manual = manualOneShot;
     candidate = { id: manual.id, key: manual, complete: () => {
@@ -475,7 +475,6 @@ function snapshot(data, now = Date.now(), announceEvents = true, context) {
     work: followTask && isWorking(state) ? work : null, immediate: !followTask,
     recovering, covered: Boolean(clip), rotation: activeAssets.rotation
   });
-  if (clip && clip !== previousClip && !candidate?.routineAmbient) schedulePose(state, now, { covered: true });
   state = clip?.id ?? (candidate && candidate.id === autoPose ? 'idle' : autoPose);
   if (state !== 'sleeping') {
     sleepTaps.reset();
@@ -509,7 +508,6 @@ function snapshot(data, now = Date.now(), announceEvents = true, context) {
       now, conversation, context?.etag
     ),
     oneShotToken: clip?.token,
-    immediateAction: clip?.interactive === true,
     ambientVideo: clip?.ambientVideo === true,
     immediateAction: Boolean(clip && poke && clip.key === poke.token),
     desktopPet: desktopStatus(),

@@ -55,19 +55,10 @@ export function createIdleCycle(actions, random = Math.random) {
     if (now - activityAt >= napAfterMs) return 'sleeping';
     if (!ambientChatter || !vibes.length) return 'idle';
 
-  function idleState(now, activityAt, ambientChatter, lowQuota, {
-    routine = evaluateRoutine(new Date(now)), quotaTier
-  } = {}) {
-    if (now - activityAt >= napAfterMs) return 'sleeping';
-    const base = lowQuota ? 'low_quota' : 'idle';
-    if (!ambientChatter || !vibes.length) return base;
-
-    if (lastActivity !== activityAt || wasLow !== lowQuota) {
+    if (lastActivity !== activityAt) {
       lastActivity = activityAt;
-      nextVibe = (lowQuota ? now : activityAt) + quietPeriod(random);
+      nextVibe = activityAt + quietPeriod(random);
       vibeUntil = 0;
-      warningCycles = 0;
-      wasLow = lowQuota;
     }
     if (now >= nextVibe) {
       vibe = pickRoutineAmbient(vibes, { routine, quotaTier, lastActionId: previousVibe }, random);
@@ -80,7 +71,7 @@ export function createIdleCycle(actions, random = Math.random) {
       vibeUntil = now + (vibe.video ? clipTimeoutMs : vibe.oneShot ? oneShotMs : 8_000 + random() * 4_000);
       nextVibe = vibeUntil + quietPeriod(random);
     }
-    return now < vibeUntil ? vibe.id : base;
+    return now < vibeUntil ? vibe.id : 'idle';
   }
 
   idleState.setActions = actions => {
