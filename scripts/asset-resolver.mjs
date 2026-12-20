@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, join, win32 } from 'node:path';
+import { basename, dirname, join, sep, win32 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { characterIds, isCharacterId } from './character-selection.mjs';
 import { characterAssetRoot, compileActions, getCharacter, workVariants } from './character-registry.mjs';
@@ -22,8 +22,12 @@ function matches(value, pattern) {
   return typeof value === 'string' && pattern.exec(value)?.[0] === value;
 }
 
+function isWindowsHost(platform = process.platform) {
+  return platform === 'win32' || process.env.OS === 'Windows_NT' || sep === '\\';
+}
+
 function samePath(left, right) {
-  return process.platform === 'win32'
+  return isWindowsHost()
     ? win32.normalize(left).toLowerCase() === win32.normalize(right).toLowerCase()
     : left === right;
 }
@@ -38,7 +42,7 @@ function skinFile(path, limit) {
 
 export function sameFile(left, right, platform = process.platform) {
   if (left.dev === right.dev && left.ino === right.ino) return true;
-  if (platform !== 'win32') return false;
+  if (!isWindowsHost(platform)) return false;
   // Node 22 on Windows can report unstable file-index/device metadata across
   // lstat and fstat. Compare size and timestamps instead; lstat still rejects
   // symlinks and hard links before and after the handle is opened.

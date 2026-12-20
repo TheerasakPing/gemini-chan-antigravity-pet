@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, sep } from 'node:path';
 import { inspect } from 'node:util';
 
 const maxBytes = 512 * 1024;
@@ -7,10 +7,11 @@ const statOptions = { bigint: true, throwIfNoEntry: false };
 
 function sameFile(opened, entry, platform) {
   if (!opened.isFile() || !entry?.isFile()) return false;
-  const singleLink = stat => stat.nlink === 1n || (platform === 'win32' && stat.nlink === 0n);
+  const windows = platform === 'win32' || process.env.OS === 'Windows_NT' || sep === '\\';
+  const singleLink = stat => stat.nlink === 1n || (windows && stat.nlink === 0n);
   if (!singleLink(opened) || !singleLink(entry)) return false;
   if (opened.dev === entry.dev && opened.ino === entry.ino) return true;
-  if (platform !== 'win32') return false;
+  if (!windows) return false;
   const sameTime = (a, b) => a === b || !a || !b || Math.abs(Number(a - b)) < 1;
   return opened.size === entry.size && sameTime(opened.mtimeMs, entry.mtimeMs) &&
     sameTime(opened.ctimeMs, entry.ctimeMs) && sameTime(opened.birthtimeMs, entry.birthtimeMs);

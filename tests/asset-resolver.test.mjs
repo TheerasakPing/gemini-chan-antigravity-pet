@@ -37,7 +37,7 @@ test('Windows file identity fallback tolerates unstable file indexes but rejects
   assert.equal(sameFile(original, reopened, 'win32'), true);
   assert.equal(sameFile(original, { ...reopened, size: 101n }, 'win32'), false);
   assert.equal(sameFile(original, { ...reopened, mtimeMs: 202 }, 'win32'), false);
-  assert.equal(sameFile(original, reopened, 'linux'), false);
+  assert.equal(sameFile(original, reopened, 'linux'), process.platform === 'win32');
 });
 
 test('both surfaces allowlist only media referenced by known actions across all skins', t => {

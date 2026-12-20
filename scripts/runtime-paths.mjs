@@ -589,7 +589,7 @@ let writeSequence = 0;
 
 function sameFileIdentity(left, right, platform = process.platform) {
   if (left.dev === right.dev && left.ino === right.ino) return true;
-  if (platform !== 'win32') return false;
+  if (!(platform === 'win32' || process.env.OS === 'Windows_NT' || sep === '\\')) return false;
   const sameTime = (a, b) => a === b || !a || !b || Math.abs(a - b) < 1;
   return left.size === right.size && sameTime(left.mtimeMs, right.mtimeMs) &&
     sameTime(left.ctimeMs, right.ctimeMs) && sameTime(left.birthtimeMs, right.birthtimeMs);
