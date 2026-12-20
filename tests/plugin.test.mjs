@@ -5132,6 +5132,9 @@ test('sidebar renders desktop control and update preferences and wires their act
   };
 
   const fetch = async (path, options) => {
+    if (path === 'https://api.frankfurter.app/latest?from=USD&to=THB') {
+      return Response.json({ date: '2026-12-20', rates: { THB: 35 } });
+    }
     if (path.startsWith('/assets/')) return new Response(null, { status: 404 });
     if (path === '/api/actions') return Response.json({ actions: [{ id: 'idle', label: 'Idle', group: 'work', frames: [] }], quoteBooks: {} });
     if (path === '/api/quota/selection') {
@@ -5168,7 +5171,8 @@ test('sidebar renders desktop control and update preferences and wires their act
     actionLabel, contextTooltip, normalizeLanguage, t: translate, createQuotePicker, createSoundPlayer, createQuoteThrottle,
     contextReadouts, contextTokenCount, renderContextBreakdown,
     normalizeWeeklyQuotaDays, normalizeWeeklyQuotaSegments, quotaMeterCopy, renderQuotaMeter,
-    document, window: { fetch, sidecar: {}, addEventListener() {} }, performance,
+    document, fetch, localStorage: { getItem: () => null, setItem() {} },
+    window: { fetch, sidecar: {}, addEventListener() {} }, performance,
     navigator: { clipboard: { async writeText(value) {
       if (!clipboardWorks) throw new Error('Clipboard unavailable');
       copies.push(value);
@@ -5198,9 +5202,12 @@ test('sidebar renders desktop control and update preferences and wires their act
       assert.deepEqual(presentations.at(-1), { key: 'apiPeriod', value });
       assert.equal(cycleButton.textContent, value === '5h' ? 'Gemini · 5h' : 'Gemini · Weekly');
     }
-    assert.equal(get('api-value-cache-summary').textContent, 'Saved $8.56');
+    const formatBaht = amount => new Intl.NumberFormat('th-TH', {
+      style: 'currency', currency: 'THB', minimumFractionDigits: 2, maximumFractionDigits: 2
+    }).format(amount * 35);
+    assert.equal(get('api-value-cache-summary').textContent, 'Saved ' + formatBaht(8.56));
     assert.equal(get('api-value-cache-hits').textContent, '3.0M cache hit');
-    assert.equal(get('api-value-cycle-cache-summary').textContent, 'Saved $132.42');
+    assert.equal(get('api-value-cycle-cache-summary').textContent, 'Saved ' + formatBaht(132.42));
     assert.equal(get('api-value-cycle-cache-hits').textContent, '54.0M cache hit');
     const visibility = () => get('pools').children.map(section => !section.hidden);
     assert.deepEqual(visibility(), [true, false]);
