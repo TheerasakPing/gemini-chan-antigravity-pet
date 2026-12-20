@@ -30,12 +30,13 @@ function fixture(t) {
 
 test('Windows file identity fallback tolerates unstable file indexes but rejects changed metadata', () => {
   const original = {
-    dev: 1n, ino: 10n, size: 100n, mtimeNs: 200n, ctimeNs: 300n,
-    birthtimeNs: 400n, nlink: 1n, mode: 0o100644n
+    dev: 1n, ino: 10n, size: 100n, mtimeMs: 200, ctimeMs: 300,
+    birthtimeMs: 400, nlink: 1, mode: 0o100644
   };
-  const reopened = { ...original, ino: 11n };
+  const reopened = { ...original, dev: 0n, ino: 11n };
   assert.equal(sameFile(original, reopened, 'win32'), true);
-  assert.equal(sameFile(original, { ...reopened, mtimeNs: 201n }, 'win32'), false);
+  assert.equal(sameFile(original, { ...reopened, size: 101n }, 'win32'), false);
+  assert.equal(sameFile(original, { ...reopened, mtimeMs: 202 }, 'win32'), false);
   assert.equal(sameFile(original, reopened, 'linux'), false);
 });
 

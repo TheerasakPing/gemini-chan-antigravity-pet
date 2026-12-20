@@ -302,9 +302,11 @@ function migrateConfig(path, legacyDesktop, stored) {
   });
 }
 
-function sameLock(lock, owner) {
-  const current = statSync(lock, { throwIfNoEntry: false });
-  return current?.ino === owner.ino && current.dev === owner.dev;
+function sameLock(lock, token) {
+  const current = lstatSync(lock, { throwIfNoEntry: false });
+  if (!current?.isFile() || current.nlink !== 1) return false;
+  try { return readFileSync(lock, 'utf8') === token; }
+  catch { return false; }
 }
 
 function isWindowsLockContention(error) {
@@ -313,16 +315,20 @@ function isWindowsLockContention(error) {
 
 function reclaimLock(lock) {
   try {
-    const owner = statSync(lock);
-    const [pid, writtenAt] = readFileSync(lock, 'utf8').split(':').map(Number);
+    const current = lstatSync(lock, { throwIfNoEntry: false });
+    if (!current?.isFile() || current.nlink !== 1) return;
+    const token = readFileSync(lock, 'utf8');
+    const [pidValue, writtenAtValue] = token.split(':');
+    const pid = Number(pidValue);
+    const writtenAt = Number(writtenAtValue);
     let stale = false;
     if (Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff) {
       try { process.kill(pid, 0); }
       catch (error) { stale = error.code === 'ESRCH'; }
     } else {
-      stale = Date.now() - (Number.isFinite(writtenAt) && writtenAt > 0 ? writtenAt : owner.mtimeMs) > 2000;
+      stale = Date.now() - (Number.isFinite(writtenAt) && writtenAt > 0 ? writtenAt : current.mtimeMs) > 2000;
     }
-    if (stale && sameLock(lock, owner)) unlinkSync(lock);
+    if (stale && sameLock(lock, token)) unlinkSync(lock);
   } catch (error) {
     if (error.code !== 'ENOENT' && !isWindowsLockContention(error)) throw error;
   }
@@ -345,14 +351,15 @@ export function withFileLock(path, write) {
       Atomics.wait(lockWait, 0, 0, Math.min(5, remaining));
     }
   }
-  const owner = fstatSync(fd);
+  let token;
   try {
-    writeFileSync(fd, process.pid + ':' + Date.now());
+    token = process.pid + ':' + Date.now() + ':' + process.hrtime.bigint();
+    writeFileSync(fd, token);
     return write();
   } finally {
     closeSync(fd);
     try {
-      if (sameLock(lock, owner)) unlinkSync(lock);
+      if (token && sameLock(lock, token)) unlinkSync(lock);
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }

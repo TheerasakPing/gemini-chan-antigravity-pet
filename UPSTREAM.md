@@ -45,7 +45,7 @@ package.json, plugin.json, desktop/package.json, and desktop/package-lock.json m
 
 - Integrated upstream commit: `065e498` (2026-12-20).
 - Fork version: `2.0.0`.
-- Fork-only behavior retained: account fingerprint isolation, five-minute quota refresh, Thai localization, Windows validation and installer support, including Node 22-compatible skin-file identity checks.
+- Fork-only behavior retained: account fingerprint isolation, five-minute quota refresh, Thai localization, Windows validation and installer support, including Node 22-compatible skin-file identity and atomic lock cleanup checks.
 
 ## Manual sync
 

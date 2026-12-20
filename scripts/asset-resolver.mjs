@@ -39,13 +39,14 @@ function skinFile(path, limit) {
 export function sameFile(left, right, platform = process.platform) {
   if (left.dev === right.dev && left.ino === right.ino) return true;
   if (platform !== 'win32') return false;
-  // Node 22 on Windows can report different file-index values for lstat and
-  // fstat on the same handle. Fall back to stable metadata while still
-  // requiring a regular, single-link file and unchanged timestamps/size.
-  return left.dev === right.dev && left.size === right.size &&
-    left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs &&
-    left.birthtimeNs === right.birthtimeNs && left.nlink === right.nlink &&
-    left.mode === right.mode;
+  // Node 22 on Windows can report unstable file-index/device metadata across
+  // lstat and fstat. Compare size and timestamps instead; lstat still rejects
+  // symlinks and hard links before and after the handle is opened.
+  const sameTime = (a, b) => a === b || !a || !b || Math.abs(a - b) < 1;
+  const sameOptional = (a, b) => a === b || !a || !b;
+  return left.size === right.size && sameTime(left.mtimeMs, right.mtimeMs) &&
+    sameTime(left.ctimeMs, right.ctimeMs) && sameTime(left.birthtimeMs, right.birthtimeMs) &&
+    sameOptional(left.nlink, right.nlink) && sameOptional(left.mode, right.mode);
 }
 
 function readSkinFile(path, limit, expected) {
