@@ -2559,6 +2559,8 @@ test('quota alarms fire below 20% and only matching pools can trigger a refill',
 test('countdown and percentage render readable thresholds', () => {
   const now = Date.parse('2026-12-06T10:00:00.000Z');
   assert.equal(formatCountdown(early, now), 'Resets in 4h 21m');
+  assert.match(formatCountdown(early, now, 'th'), /4.*21/);
+  assert.match(formatCountdown('2026-12-06T10:00:01.000Z', now, 'th'), /น้อยกว่า 1 นาที/);
   assert.equal(formatCountdown('2026-12-06T10:00:01.000Z', now), 'Resets in <1m');
   assert.equal(formatCountdown('2026-12-06T10:00:00.000Z', now), 'Reset due');
   assert.equal(formatCountdown(null, now), null);
