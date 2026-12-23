@@ -55,7 +55,7 @@ test('plugin metadata and sidecar entry point match the native schemas', () => {
   assert.equal(plugin.$schema, 'https://antigravity.google/schemas/v1/plugin.json');
   assert.equal(plugin.name, 'gemini-chan');
   assert.equal(plugin.displayName, 'Gemini-chan');
-  assert.equal(plugin.version, '2.0.0');
+  assert.equal(plugin.version, '2.1.0');
   assert.match(plugin.description, /\u0E44/);
   assert.equal(read('package.json').version, plugin.version);
   assert.equal(read('desktop/package.json').version, plugin.version);
@@ -2559,6 +2559,8 @@ test('quota alarms fire below 20% and only matching pools can trigger a refill',
 test('countdown and percentage render readable thresholds', () => {
   const now = Date.parse('2026-12-06T10:00:00.000Z');
   assert.equal(formatCountdown(early, now), 'Resets in 4h 21m');
+  assert.match(formatCountdown(early, now, 'th'), /4.*21/);
+  assert.match(formatCountdown('2026-12-06T10:00:01.000Z', now, 'th'), /น้อยกว่า 1 นาที/);
   assert.equal(formatCountdown('2026-12-06T10:00:01.000Z', now), 'Resets in <1m');
   assert.equal(formatCountdown('2026-12-06T10:00:00.000Z', now), 'Reset due');
   assert.equal(formatCountdown(null, now), null);
@@ -3365,8 +3367,8 @@ test('sidebar palette defaults to Google and persists independently of display s
   const directory = mkdtempSync(join(tmpdir(), 'gemini-palette-'));
   t.after(() => rmSync(directory, { recursive: true }));
   const path = join(directory, 'unified-config.json');
-  assert.equal(readUnifiedConfig(path).sidebarPalette, 'google');
-  for (const sidebarPalette of ['native', 'aurora', 'sakura', 'google']) {
+  assert.equal(readUnifiedConfig(path).sidebarPalette, 'auto');
+  for (const sidebarPalette of ['auto', 'carbon', 'neon', 'helium', 'native', 'aurora', 'sakura', 'google']) {
     assert.ok(setUnifiedConfig({ sidebarPalette }, path));
     assert.ok(setUnifiedConfig({ language: 'ja' }, path));
     assert.equal(setUnifiedConfig({ sidebarPalette: 'unknown' }, path), false);
@@ -3389,7 +3391,7 @@ test('unified configuration migrates legacy files once and preserves all eight v
     showPet: false, showQuotaRing: true, showContextRing: false, lastActiveDesktopMask: 2,
     quotaRingDisplay: 'always', contextRingDisplay: 'hidden', edgeInset: 0, ignoreReducedMotion: false, showDockIcon: false,
     characterPosition: { x: 326, y: 273 }, quotaRingPosition: null, contextRingPosition: null,
-    language: 'zh', apiProvider: 'auto', apiPeriod: 'weekly', sidebarPalette: 'google', sfxEnabled: true, showBubble: false, quietBubbles: false, alwaysOnTop: false,
+    language: 'zh', apiProvider: 'auto', apiPeriod: 'weekly', sidebarPalette: 'auto', sfxEnabled: true, showBubble: false, quietBubbles: false, alwaysOnTop: false,
     side: 'right', scale: 1.2, skin: 'auto', claudeSkin: 'auto', characterMode: 'auto', defaultCharacter: 'gemini',
     quotaSelection: 'claude:weekly', contextRingMode: 'percent',
     showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: false, showAllModelQuotas: false,
@@ -3440,12 +3442,28 @@ test('native sidecar serves a parseable import-free /app.js bundle', t => {
     assert.match(bundleText, /function renderContextBreakdown/);
     assert.match(bundleText, /function renderApiValue/);
     assert.match(bundleText, /function renderQuotaMeter/);
+    assert.match(bundleText, /const thaiCopy = \{/);
     assert.match(bundleText, /function normalizeWeeklyQuotaSegments/);
     assert.match(bundleText, /bell: \[/);
     assert.match(bundleText, /Desktop Pet/);
     assert.doesNotMatch(bundleText, /Sidebar only/);
     assert.doesNotMatch(bundleText, /^\s*(?:import|export)\s/m);
   `);
+});
+
+test('sidecar proxies USD/THB rates through its same-origin API', t => {
+  runSidecarTest(t, String.raw`
+    const response = await routes.get('GET /api/fx/usd-thb')();
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { rate: 35, date: '2026-12-20' });
+  `, {
+    beforeImport: `
+      globalThis.fetch = async url => {
+        assert.equal(url, 'https://api.frankfurter.app/latest?from=USD&to=THB');
+        return Response.json({ date: '2026-12-20', rates: { THB: 35 } });
+      };
+    `
+  });
 });
 
 test('weekly quota config normalizes days and segments and migrates legacy settings', t => {
@@ -5132,6 +5150,9 @@ test('sidebar renders desktop control and update preferences and wires their act
   };
 
   const fetch = async (path, options) => {
+    if (path === '/api/fx/usd-thb') {
+      return Response.json({ date: '2026-12-20', rate: 35 });
+    }
     if (path.startsWith('/assets/')) return new Response(null, { status: 404 });
     if (path === '/api/actions') return Response.json({ actions: [{ id: 'idle', label: 'Idle', group: 'work', frames: [] }], quoteBooks: {} });
     if (path === '/api/quota/selection') {
@@ -5168,7 +5189,8 @@ test('sidebar renders desktop control and update preferences and wires their act
     actionLabel, contextTooltip, normalizeLanguage, t: translate, createQuotePicker, createSoundPlayer, createQuoteThrottle,
     contextReadouts, contextTokenCount, renderContextBreakdown,
     normalizeWeeklyQuotaDays, normalizeWeeklyQuotaSegments, quotaMeterCopy, renderQuotaMeter,
-    document, window: { fetch, sidecar: {}, addEventListener() {} }, performance,
+    document, fetch, localStorage: { getItem: () => null, setItem() {} },
+    window: { fetch, sidecar: {}, addEventListener() {} }, performance,
     navigator: { clipboard: { async writeText(value) {
       if (!clipboardWorks) throw new Error('Clipboard unavailable');
       copies.push(value);
@@ -5198,9 +5220,12 @@ test('sidebar renders desktop control and update preferences and wires their act
       assert.deepEqual(presentations.at(-1), { key: 'apiPeriod', value });
       assert.equal(cycleButton.textContent, value === '5h' ? 'Gemini · 5h' : 'Gemini · Weekly');
     }
-    assert.equal(get('api-value-cache-summary').textContent, 'Saved $8.56');
+    const formatBaht = amount => new Intl.NumberFormat('th-TH', {
+      style: 'currency', currency: 'THB', minimumFractionDigits: 2, maximumFractionDigits: 2
+    }).format(amount * 35);
+    assert.equal(get('api-value-cache-summary').textContent, 'Saved ' + formatBaht(8.56));
     assert.equal(get('api-value-cache-hits').textContent, '3.0M cache hit');
-    assert.equal(get('api-value-cycle-cache-summary').textContent, 'Saved $132.42');
+    assert.equal(get('api-value-cycle-cache-summary').textContent, 'Saved ' + formatBaht(132.42));
     assert.equal(get('api-value-cycle-cache-hits').textContent, '54.0M cache hit');
     const visibility = () => get('pools').children.map(section => !section.hidden);
     assert.deepEqual(visibility(), [true, false]);
