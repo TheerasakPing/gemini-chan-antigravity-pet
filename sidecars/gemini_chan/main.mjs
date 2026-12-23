@@ -583,7 +583,7 @@ function browserAppBundle() {
     .replace(/^export\s+(?=(?:async\s+)?(?:function|const|let|var|class)\b)/gm, '');
   return () => {
     try {
-      const parts = ['i18n.mjs', 'quotes.mjs', 'sfx.mjs', 'quota.mjs', 'quota-format.mjs',
+      const parts = ['i18n-th.mjs', 'i18n.mjs', 'quotes.mjs', 'sfx.mjs', 'quota.mjs', 'quota-format.mjs',
         '../../scripts/context-display.mjs',
         '../../desktop/quote-throttle.mjs', '../../scripts/role-duet.mjs', '../../scripts/lru-cache.mjs', '../../scripts/loop-boundary.mjs', 'app.js']
         .map(file => strip(readFileSync(new URL('./' + file, import.meta.url), 'utf8')));
@@ -602,6 +602,23 @@ for (const file of ['styles.css', 'quotes.mjs', 'i18n.mjs', 'sfx.mjs']) {
 }
 app.api('/actions.json', () => jsonResponse(actionsWithQuotes().actions), 'GET');
 app.api('/api/actions', () => jsonResponse(actionsWithQuotes()), 'GET');
+
+app.api('/api/fx/usd-thb', async () => {
+  try {
+    const response = await fetch('https://api.frankfurter.app/latest?from=USD&to=THB', {
+      cache: 'no-store', signal: AbortSignal.timeout(5000)
+    });
+    if (!response.ok) return jsonResponse({ error: 'USD/THB rate unavailable.' }, 502);
+    const payload = await response.json();
+    const rate = payload?.rates?.THB;
+    if (!Number.isFinite(rate) || rate <= 0 || typeof payload.date !== 'string') {
+      return jsonResponse({ error: 'Invalid USD/THB rate payload.' }, 502);
+    }
+    return jsonResponse({ rate, date: payload.date });
+  } catch {
+    return jsonResponse({ error: 'USD/THB rate unavailable.' }, 502);
+  }
+}, 'GET');
 
 // The SDK routes are exact. Only catalog assets and validated pack media reach this table.
 const defaultAssets = ['gemini', 'claude'].map(id => resolveAssets(id, 'default', evaluateRoutine()));

@@ -3442,12 +3442,28 @@ test('native sidecar serves a parseable import-free /app.js bundle', t => {
     assert.match(bundleText, /function renderContextBreakdown/);
     assert.match(bundleText, /function renderApiValue/);
     assert.match(bundleText, /function renderQuotaMeter/);
+    assert.match(bundleText, /const thaiCopy = \{/);
     assert.match(bundleText, /function normalizeWeeklyQuotaSegments/);
     assert.match(bundleText, /bell: \[/);
     assert.match(bundleText, /Desktop Pet/);
     assert.doesNotMatch(bundleText, /Sidebar only/);
     assert.doesNotMatch(bundleText, /^\s*(?:import|export)\s/m);
   `);
+});
+
+test('sidecar proxies USD/THB rates through its same-origin API', t => {
+  runSidecarTest(t, String.raw`
+    const response = await routes.get('GET /api/fx/usd-thb')();
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { rate: 35, date: '2026-12-20' });
+  `, {
+    beforeImport: `
+      globalThis.fetch = async url => {
+        assert.equal(url, 'https://api.frankfurter.app/latest?from=USD&to=THB');
+        return Response.json({ date: '2026-12-20', rates: { THB: 35 } });
+      };
+    `
+  });
 });
 
 test('weekly quota config normalizes days and segments and migrates legacy settings', t => {
@@ -5134,8 +5150,8 @@ test('sidebar renders desktop control and update preferences and wires their act
   };
 
   const fetch = async (path, options) => {
-    if (path === 'https://api.frankfurter.app/latest?from=USD&to=THB') {
-      return Response.json({ date: '2026-12-20', rates: { THB: 35 } });
+    if (path === '/api/fx/usd-thb') {
+      return Response.json({ date: '2026-12-20', rate: 35 });
     }
     if (path.startsWith('/assets/')) return new Response(null, { status: 404 });
     if (path === '/api/actions') return Response.json({ actions: [{ id: 'idle', label: 'Idle', group: 'work', frames: [] }], quoteBooks: {} });

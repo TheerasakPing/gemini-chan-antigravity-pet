@@ -1238,10 +1238,10 @@ async function loadUsdThbRate() {
     }
   } catch { /* Ignore malformed local cache. */ }
   try {
-    const response = await fetch('https://api.frankfurter.app/latest?from=USD&to=THB', { cache: 'no-store' });
+    const response = await fetch('/api/fx/usd-thb', { cache: 'no-store' });
     if (!response.ok) throw new Error(`Exchange-rate request failed: ${response.status}`);
     const result = await response.json();
-    const rate = result?.rates?.THB;
+    const rate = result?.rate;
     if (!Number.isFinite(rate) || rate <= 0 || typeof result.date !== 'string') throw new Error('Invalid USD/THB rate payload');
     usdToThbRate = rate;
     usdToThbRateDate = result.date;
